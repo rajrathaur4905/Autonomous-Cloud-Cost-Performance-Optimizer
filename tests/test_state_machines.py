@@ -103,7 +103,12 @@ class TestAgentStateMachines(unittest.TestCase):
         self.db_path = os.path.join(self.tmp.name, "test_metrics.db")
 
     def tearDown(self):
-        self.tmp.cleanup()
+        # On Windows, SQLite WAL/journal files may still be held briefly;
+        # swallow cleanup errors so the test suite stays green.
+        try:
+            self.tmp.cleanup()
+        except (PermissionError, NotADirectoryError, OSError):
+            pass
 
     def _seed_metrics(self, cpu_value: float = 10.0, points: int = 36):
         now = datetime.now(timezone.utc)
@@ -356,6 +361,120 @@ class TestAgentStateMachines(unittest.TestCase):
             self.assertEqual(s["skipped"], 1)
         finally:
             dash_db._DB = orig_db
+
+    # ------------------------------------------------------------------
+    #  Memory Safety Guard Tests
+    # ------------------------------------------------------------------
+    def _seed_metrics_with_memory(
+        self, cpu_value: float, available_memory: float, points: int = 36
+    ):
+        """Seed vm_metrics with given CPU and available_memory values."""
+        now = datetime.now(timezone.utc)
+        rows = [
+            (
+                (now - timedelta(minutes=5 * (points - i))).isoformat(),
+                cpu_value,
+                available_memory,
+                10.0,
+                5.0,
+                1000.0,
+                1000.0,
+            )
+            for i in range(points)
+        ]
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS vm_metrics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    cpu_percent REAL,
+                    available_memory REAL,
+                    disk_read_ops REAL,
+                    disk_write_ops REAL,
+                    network_in_bytes REAL,
+                    network_out_bytes REAL,
+                    collected_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+                """
+            )
+            conn.executemany(
+                """
+                INSERT INTO vm_metrics (
+                    timestamp, cpu_percent, available_memory,
+                    disk_read_ops, disk_write_ops,
+                    network_in_bytes, network_out_bytes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            conn.commit()
+
+    def test_memory_guard_blocks_downsize_when_memory_tight(self):
+        """Downsize should be blocked when used memory > 80% of target RAM."""
+        # Current VM: Standard_B2s (4 GB RAM).  Target downsize → Standard_B1ms (2 GB).
+        # Set available_memory = 0.5 GB → used = 3.5 GB.
+        # 3.5 GB > 80% of 2 GB (1.6 GB) → block.
+        self._seed_metrics_with_memory(
+            cpu_value=5.0,  # low CPU triggers downsize
+            available_memory=0.5 * 1_073_741_824,  # 0.5 GB in bytes
+        )
+
+        monitor = LocalMonitor(db_path=self.db_path)
+        forecaster = MagicMock()
+        forecaster.get_forecast.return_value = {
+            "history": pd.DataFrame({"ds": [pd.Timestamp("2026-01-01 00:00:00")]}),
+            "forecast": pd.DataFrame({
+                "ds": [pd.Timestamp("2026-01-01 01:00:00")],
+                "yhat": [8.0],
+                "yhat_lower": [5.0],
+                "yhat_upper": [12.0],  # max_upper < 20 → CPU says downsize
+            }),
+        }
+
+        opt = OptimizeAgent(
+            monitor, forecaster,
+            current_vm_size="Standard_B2s",
+            db_path=self.db_path,
+            dry_run=True,
+        )
+        decision = opt.evaluate()
+
+        self.assertEqual(decision["action"], ScalingAction.HOLD.value)
+        self.assertIn("Memory safety block", decision["reason"])
+
+    def test_memory_guard_allows_downsize_when_memory_free(self):
+        """Downsize should proceed when used memory is well within target RAM."""
+        # Current VM: Standard_B2s (4 GB RAM).  Target downsize → Standard_B1ms (2 GB).
+        # Set available_memory = 3.5 GB → used = 0.5 GB.
+        # 0.5 GB < 80% of 2 GB (1.6 GB) → allow.
+        self._seed_metrics_with_memory(
+            cpu_value=5.0,
+            available_memory=3.5 * 1_073_741_824,  # 3.5 GB in bytes
+        )
+
+        monitor = LocalMonitor(db_path=self.db_path)
+        forecaster = MagicMock()
+        forecaster.get_forecast.return_value = {
+            "history": pd.DataFrame({"ds": [pd.Timestamp("2026-01-01 00:00:00")]}),
+            "forecast": pd.DataFrame({
+                "ds": [pd.Timestamp("2026-01-01 01:00:00")],
+                "yhat": [8.0],
+                "yhat_lower": [5.0],
+                "yhat_upper": [12.0],
+            }),
+        }
+
+        opt = OptimizeAgent(
+            monitor, forecaster,
+            current_vm_size="Standard_B2s",
+            db_path=self.db_path,
+            dry_run=True,
+        )
+        decision = opt.evaluate()
+
+        self.assertEqual(decision["action"], ScalingAction.DOWNSIZE.value)
+        self.assertEqual(decision["recommended_size"], "Standard_B1ms")
 
 
 if __name__ == "__main__":

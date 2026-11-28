@@ -82,6 +82,12 @@ FORECAST_WINDOW_HOURS = 4
 COOLDOWN_MINUTES = 60
 MIN_CONFIDENCE = ConfidenceLevel.HIGH.value
 
+# Memory safety — block CPU-driven downsize when memory headroom is tight.
+# If current memory usage exceeds this fraction of the *target* SKU's RAM,
+# the downsize is overridden to 'hold'.  0.80 = 80%.
+MEMORY_HEADROOM_RATIO = 0.80
+_BYTES_PER_GB = 1_073_741_824  # 1 GiB in bytes
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  OptimizeAgent
@@ -186,6 +192,58 @@ class OptimizeAgent:
         """Return True if a resize was done recently (cooldown active)."""
         state, _ = self.get_cooldown_state()
         return state == CooldownState.ACTIVE
+
+    def _check_memory_safety(self, target_size: str) -> tuple[bool, str]:
+        """Return ``(is_safe, reason)`` for a proposed downsize to *target_size*.
+
+        Fetches the most recent ``available_memory`` readings from the monitor,
+        computes current used memory (current SKU RAM − available), and checks
+        whether used memory exceeds ``MEMORY_HEADROOM_RATIO`` of the target
+        SKU's RAM.  Returns ``(False, reason)`` if the downsize would risk
+        OOM / swapping.
+        """
+        try:
+            latest_df = self.monitor.get_latest_metrics(limit=12)  # last ~1h at 5-min intervals
+        except Exception as exc:
+            logger.warning("Memory safety check skipped — could not read metrics: %s", exc)
+            return True, "Memory check skipped (metrics unavailable)"
+
+        if latest_df.empty or "available_memory" not in latest_df.columns:
+            logger.info("Memory safety check skipped — no available_memory data.")
+            return True, "Memory check skipped (no memory data)"
+
+        mem_col = latest_df["available_memory"].dropna()
+        if mem_col.empty:
+            return True, "Memory check skipped (all memory values null)"
+
+        # Use the *minimum* available memory over the recent window (worst case)
+        min_available_bytes = float(mem_col.min())
+
+        current_ram_bytes = VM_SIZE_CATALOG[self.current_vm_size]["ram_gb"] * _BYTES_PER_GB
+        target_ram_bytes = VM_SIZE_CATALOG[target_size]["ram_gb"] * _BYTES_PER_GB
+
+        used_memory_bytes = current_ram_bytes - min_available_bytes
+        # Clamp to zero if available > total (synthetic data edge case)
+        used_memory_bytes = max(used_memory_bytes, 0.0)
+
+        headroom_limit = target_ram_bytes * MEMORY_HEADROOM_RATIO
+        used_gb = used_memory_bytes / _BYTES_PER_GB
+        target_gb = VM_SIZE_CATALOG[target_size]["ram_gb"]
+
+        if used_memory_bytes > headroom_limit:
+            reason = (
+                f"Memory safety block: used memory ({used_gb:.2f} GB) exceeds "
+                f"{MEMORY_HEADROOM_RATIO:.0%} of target {target_size} RAM "
+                f"({target_gb} GB). Downsize would risk OOM/swapping."
+            )
+            logger.warning(reason)
+            return False, reason
+
+        logger.info(
+            "Memory safety OK: used %.2f GB vs target %s RAM %d GB (headroom %.0f%%).",
+            used_gb, target_size, target_gb, (1 - used_memory_bytes / target_ram_bytes) * 100,
+        )
+        return True, f"Memory OK ({used_gb:.2f} GB used vs {target_gb} GB target RAM)"
 
     def _select_target_size(self, direction: str) -> str | None:
         """Given 'upsize' or 'downsize', return the next VM size in order."""
@@ -337,6 +395,15 @@ class OptimizeAgent:
                 logger.info("Cannot %s further. Already at limit. Overriding to 'hold'.", intended_action)
                 action = ScalingAction.HOLD.value
                 reason = f"Required {intended_action} but already at size limit ({self.current_vm_size})"
+                confidence = ConfidenceLevel.HIGH.value
+
+        # 6b. Memory safety guard — block downsize if memory headroom is tight
+        if action == ScalingAction.DOWNSIZE.value and recommended_size:
+            mem_safe, mem_reason = self._check_memory_safety(recommended_size)
+            if not mem_safe:
+                action = ScalingAction.HOLD.value
+                reason = mem_reason
+                recommended_size = None
                 confidence = ConfidenceLevel.HIGH.value
 
         # 7. Calculate estimated savings
