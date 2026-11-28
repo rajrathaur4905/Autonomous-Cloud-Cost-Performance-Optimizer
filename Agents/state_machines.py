@@ -97,6 +97,7 @@ class DeploymentStatus(str, Enum):
     PENDING = "pending"
     APPROVED = "approved"
     EXECUTING = "executing"
+    VALIDATING = "validating"
     COMPLETED = "completed"
     FAILED = "failed"
     ROLLED_BACK = "rolled_back"
@@ -118,6 +119,13 @@ DEPLOYMENT_TRANSITIONS: dict[DeploymentStatus, set[DeploymentStatus]] = {
         DeploymentStatus.SKIPPED,
     },
     DeploymentStatus.EXECUTING: {
+        DeploymentStatus.VALIDATING,
+        DeploymentStatus.COMPLETED,
+        DeploymentStatus.DRY_RUN,
+        DeploymentStatus.FAILED,
+        DeploymentStatus.ROLLED_BACK,
+    },
+    DeploymentStatus.VALIDATING: {
         DeploymentStatus.COMPLETED,
         DeploymentStatus.DRY_RUN,
         DeploymentStatus.FAILED,
@@ -153,6 +161,7 @@ DEPLOY_NEUTRAL_STATUSES: frozenset[DeploymentStatus] = frozenset({
     DeploymentStatus.PENDING,
     DeploymentStatus.APPROVED,
     DeploymentStatus.EXECUTING,
+    DeploymentStatus.VALIDATING,
     DeploymentStatus.SKIPPED,
 })
 

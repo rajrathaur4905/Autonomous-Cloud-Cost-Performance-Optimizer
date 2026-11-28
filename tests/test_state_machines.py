@@ -256,7 +256,19 @@ class TestAgentStateMachines(unittest.TestCase):
             mock_vm = MagicMock()
             mock_poller = MagicMock()
             mock_client = mock_client_cls.return_value
-            mock_client.virtual_machines.get.return_value = mock_vm
+
+            # After resize, validation calls .get() with expand="instanceView".
+            # Return a VM mock whose hardware_profile matches the target size.
+            mock_vm_validated = MagicMock()
+            mock_vm_validated.hardware_profile.vm_size = "Standard_B1ms"
+            mock_vm_validated.provisioning_state = "Succeeded"
+            mock_vm_validated.instance_view = None
+
+            # .get() calls: 3 during retry resize + 1 for validation
+            mock_client.virtual_machines.get.side_effect = [
+                mock_vm, mock_vm, mock_vm,   # resize retries
+                mock_vm_validated,            # post-change validation
+            ]
             mock_client.virtual_machines.begin_create_or_update.side_effect = [
                 RuntimeError("transient 1"),
                 RuntimeError("transient 2"),
@@ -475,6 +487,99 @@ class TestAgentStateMachines(unittest.TestCase):
 
         self.assertEqual(decision["action"], ScalingAction.DOWNSIZE.value)
         self.assertEqual(decision["recommended_size"], "Standard_B1ms")
+
+    # ------------------------------------------------------------------
+    #  Post-Change Health Validation & Auto-Rollback Tests
+    # ------------------------------------------------------------------
+    def test_dry_run_post_change_validation_always_passes(self):
+        """In dry-run mode, post-change validation should pass automatically."""
+        monitor = LocalMonitor(db_path=self.db_path)
+        forecaster = MagicMock()
+        forecaster.get_forecast.return_value = {
+            "history": pd.DataFrame({"ds": [pd.Timestamp("2026-01-01 00:00:00")]}),
+            "forecast": pd.DataFrame({
+                "ds": [pd.Timestamp("2026-01-01 01:00:00")],
+                "yhat": [8.0], "yhat_lower": [5.0], "yhat_upper": [12.0],
+            }),
+        }
+        # Need vm_metrics table for memory guard to not block
+        self._seed_metrics_with_memory(cpu_value=5.0, available_memory=3.5 * 1_073_741_824)
+
+        opt = OptimizeAgent(monitor, forecaster, current_vm_size="Standard_B2s", db_path=self.db_path, dry_run=True)
+        dec = opt.evaluate()
+        with sqlite3.connect(self.db_path) as conn:
+            dec["id"] = conn.execute("SELECT id FROM optimization_decisions ORDER BY id DESC LIMIT 1").fetchone()[0]
+
+        deployer = DeployAgent(current_vm_size="Standard_B2s", db_path=self.db_path, dry_run=True)
+        dep = deployer.execute_decision(dec)
+
+        self.assertEqual(dep["status"], DeploymentStatus.DRY_RUN.value)
+        self.assertEqual(deployer.current_vm_size, "Standard_B1ms")
+
+    def test_live_validation_failure_triggers_auto_rollback(self):
+        """When post-change validation fails in live mode, auto-rollback should fire."""
+        with patch("Agents.agent_deploy.ComputeManagementClient") as mock_client_cls, \
+             patch("Agents.agent_deploy.build_azure_credential", return_value=(MagicMock(), AuthMode.DEFAULT_CREDENTIAL)), \
+             patch("Agents.agent_deploy.time.sleep"):
+
+            mock_vm = MagicMock()
+            mock_poller = MagicMock()
+            mock_client = mock_client_cls.return_value
+            mock_client.virtual_machines.get.return_value = mock_vm
+            mock_client.virtual_machines.begin_create_or_update.return_value = mock_poller
+
+            # First .get() during resize succeeds; second .get() for validation
+            # returns wrong VM size to simulate validation failure
+            mock_vm_after = MagicMock()
+            mock_vm_after.hardware_profile.vm_size = "Standard_B2s"  # WRONG — should be B1ms
+            mock_vm_after.provisioning_state = "Succeeded"
+            mock_vm_after.instance_view = None
+
+            mock_client.virtual_machines.get.side_effect = [
+                mock_vm,        # for resize .get()
+                mock_vm_after,  # for validation .get() — returns wrong size
+                mock_vm,        # for rollback resize .get()
+            ]
+            # begin_create_or_update: first for resize, second for rollback
+            mock_client.virtual_machines.begin_create_or_update.side_effect = [
+                mock_poller,  # resize succeeds
+                mock_poller,  # rollback succeeds
+            ]
+
+            deployer = DeployAgent(
+                current_vm_size="Standard_B2s",
+                db_path=self.db_path,
+                dry_run=False,
+                subscription_id="11111111-2222-3333-4444-555555555555",
+            )
+            res = deployer.execute_decision({
+                "action": "downsize",
+                "confidence": "high",
+                "risk_level": "LOW",
+                "recommended_size": "Standard_B1ms",
+                "resource_id": "/subscriptions/1111/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm",
+            })
+
+            self.assertEqual(res["status"], DeploymentStatus.ROLLED_BACK.value)
+            self.assertIn("Auto-rollback", res["execution_details"])
+            # VM size should revert to original
+            self.assertEqual(deployer.current_vm_size, "Standard_B2s")
+
+    def test_validating_state_in_deployment_state_machine(self):
+        """VALIDATING state should transition correctly in the state machine."""
+        sm = DeploymentStateMachine()
+        sm.transition(DeploymentStatus.APPROVED, "ok")
+        sm.transition(DeploymentStatus.EXECUTING, "run")
+        sm.transition(DeploymentStatus.VALIDATING, "checking health")
+        self.assertEqual(sm.state, DeploymentStatus.VALIDATING)
+
+        # Can go to COMPLETED
+        self.assertTrue(sm.can_transition(DeploymentStatus.COMPLETED))
+        # Can go to ROLLED_BACK
+        self.assertTrue(sm.can_transition(DeploymentStatus.ROLLED_BACK))
+
+        sm.transition(DeploymentStatus.COMPLETED, "all good")
+        self.assertEqual(sm.state, DeploymentStatus.COMPLETED)
 
 
 if __name__ == "__main__":

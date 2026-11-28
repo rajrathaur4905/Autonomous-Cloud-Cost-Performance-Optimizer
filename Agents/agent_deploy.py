@@ -215,6 +215,66 @@ class DeployAgent:
                                  f"{self.current_vm_size} → {decision['recommended_size']}"
         }
 
+    def _validate_post_change(
+        self, resource_id: str, target_size: str
+    ) -> tuple[bool, str]:
+        """Validate the VM is healthy after a resize operation.
+
+        For **dry-run** mode the check always succeeds (simulated).
+        For **live** mode the method queries the Azure SDK to verify:
+        1. The VM's ``hardware_profile.vm_size`` matches *target_size*.
+        2. ``provisioning_state`` is ``Succeeded``.
+        3. The VM power-state is ``running`` (if instance-view is available).
+
+        Returns ``(passed, message)``.
+        """
+        if self.dry_run:
+            msg = f"DRY RUN: Post-change validation simulated OK ({target_size})"
+            logger.info(msg)
+            return True, msg
+
+        try:
+            rg, vm_name = self._parse_resource_id(resource_id)
+            vm = self._compute_client.virtual_machines.get(
+                rg, vm_name, expand="instanceView"
+            )
+
+            # Check hardware profile matches target
+            actual_size = vm.hardware_profile.vm_size
+            if actual_size != target_size:
+                return False, (
+                    f"VM size mismatch after resize: expected {target_size}, "
+                    f"got {actual_size}"
+                )
+
+            # Check provisioning state
+            prov_state = vm.provisioning_state
+            if prov_state != "Succeeded":
+                return False, (
+                    f"VM provisioning state is '{prov_state}' (expected 'Succeeded')"
+                )
+
+            # Check power state via instance view
+            if vm.instance_view and vm.instance_view.statuses:
+                power_codes = [
+                    s.code for s in vm.instance_view.statuses
+                    if s.code.startswith("PowerState/")
+                ]
+                if power_codes and "PowerState/running" not in power_codes:
+                    return False, (
+                        f"VM not running after resize. Power states: {power_codes}"
+                    )
+
+            msg = (
+                f"Post-change validation passed: size={actual_size}, "
+                f"provisioning={prov_state}"
+            )
+            logger.info(msg)
+            return True, msg
+
+        except Exception as exc:
+            return False, f"Post-change validation error: {exc}"
+
     def _execute_azure_resize(self, resource_id: str, target_size: str) -> dict:
         """Live path: resize the VM using the Azure SDK with retry backoff."""
         start_time = time.time()
@@ -381,9 +441,41 @@ class DeployAgent:
         else:
             result = self._execute_azure_resize(resource_id, target_size)
 
-        # 4. Transition to terminal state
+        # 4. Post-change health validation
         terminal_status = DeploymentStatus(result["status"])
-        sm.transition(terminal_status, result.get("execution_details", ""))
+        validation_ok, validation_msg = True, ""
+
+        if terminal_status in (DeploymentStatus.COMPLETED, DeploymentStatus.DRY_RUN):
+            # Transition through VALIDATING state
+            sm.transition(DeploymentStatus.VALIDATING, "Starting post-change health check")
+            self._update_decision_status(decision_id, sm.state)
+
+            validation_ok, validation_msg = self._validate_post_change(
+                resource_id, target_size
+            )
+
+            if validation_ok:
+                sm.transition(terminal_status, validation_msg)
+            else:
+                # Validation failed — auto-rollback
+                logger.warning(
+                    "Post-change validation failed: %s. Triggering auto-rollback.",
+                    validation_msg,
+                )
+                if not self.dry_run:
+                    rollback_res = self._execute_azure_resize(resource_id, previous_size)
+                    if rollback_res["status"] != DeploymentStatus.COMPLETED.value:
+                        logger.error(
+                            "Auto-rollback resize also failed: %s",
+                            rollback_res.get("error_message"),
+                        )
+                sm.transition(
+                    DeploymentStatus.ROLLED_BACK,
+                    f"Auto-rollback: {validation_msg}",
+                )
+        else:
+            # Resize itself failed — no validation needed
+            sm.transition(terminal_status, result.get("execution_details", ""))
         self._update_decision_status(decision_id, sm.state)
 
         # 5. Calculate costs
@@ -396,6 +488,13 @@ class DeployAgent:
             self.current_vm_size = target_size
 
         # 7. Log and return
+        # Build execution_details that includes validation outcome
+        exec_details = result.get("execution_details", "")
+        if sm.state == DeploymentStatus.ROLLED_BACK and validation_msg:
+            exec_details = f"Auto-rollback: {validation_msg}"
+        elif validation_ok and validation_msg:
+            exec_details = f"{exec_details} | Validation: {validation_msg}"
+
         log_entry = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "decision_id": decision_id,
@@ -410,7 +509,7 @@ class DeployAgent:
             "cost_after_monthly": cost_after,
             "actual_savings": actual_savings,
             "error_message": result.get("error_message"),
-            "execution_details": result.get("execution_details"),
+            "execution_details": exec_details,
         }
         log_entry["id"] = self._log_deployment(log_entry)
         return log_entry
