@@ -96,6 +96,7 @@ class VMTierStateMachine:
 class DeploymentStatus(str, Enum):
     PENDING = "pending"
     APPROVED = "approved"
+    AWAITING_APPROVAL = "awaiting_approval"
     EXECUTING = "executing"
     VALIDATING = "validating"
     COMPLETED = "completed"
@@ -109,8 +110,13 @@ class DeploymentStatus(str, Enum):
 DEPLOYMENT_TRANSITIONS: dict[DeploymentStatus, set[DeploymentStatus]] = {
     DeploymentStatus.PENDING: {
         DeploymentStatus.APPROVED,
+        DeploymentStatus.AWAITING_APPROVAL,
         DeploymentStatus.REJECTED,
         DeploymentStatus.SKIPPED,
+    },
+    DeploymentStatus.AWAITING_APPROVAL: {
+        DeploymentStatus.APPROVED,
+        DeploymentStatus.REJECTED,
     },
     DeploymentStatus.APPROVED: {
         DeploymentStatus.EXECUTING,
@@ -159,6 +165,7 @@ DEPLOY_FAILURE_STATUSES: frozenset[DeploymentStatus] = frozenset({
 
 DEPLOY_NEUTRAL_STATUSES: frozenset[DeploymentStatus] = frozenset({
     DeploymentStatus.PENDING,
+    DeploymentStatus.AWAITING_APPROVAL,
     DeploymentStatus.APPROVED,
     DeploymentStatus.EXECUTING,
     DeploymentStatus.VALIDATING,

@@ -43,6 +43,7 @@ if _PROJECT_ROOT not in sys.path:
 
 from config.settings import DB_PATH, AZURE_SUBSCRIPTION_ID
 from Agents.agent_monitor import build_azure_credential
+from Agents.audit_logger import AuditLogger
 from Agents.state_machines import (
     AuthMode,
     ConfidenceLevel,
@@ -83,6 +84,13 @@ RETRY_BACKOFF_SECONDS = 0.5
 VALID_ACTIONS = {a.value for a in ScalingAction}
 VALID_STATUSES = {s.value for s in DeploymentStatus}
 
+# Decision expiration — reject decisions older than this many minutes.
+DECISION_MAX_AGE_MINUTES = 30
+
+# Blackout window — UTC hours during which non-hold deployments are blocked.
+# Tuple of (start_hour, end_hour).  Set to None to disable.
+BLACKOUT_WINDOW_UTC: tuple[int, int] | None = (2, 5)  # 02:00–05:00 UTC
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  DeployAgent
@@ -94,12 +102,14 @@ class DeployAgent:
         db_path: str | None = None,
         dry_run: bool = DRY_RUN_DEFAULT,
         subscription_id: str | None = None,
+        audit_path: str | None = None,
     ):
         self._tier_sm = VMTierStateMachine(current_vm_size)
         self.db_path = db_path or DB_PATH
         self.dry_run = dry_run
         self.subscription_id = subscription_id or AZURE_SUBSCRIPTION_ID
         self.auth_mode: AuthMode | None = None
+        self.audit = AuditLogger(path=audit_path)
 
         self._init_db()
 
@@ -166,27 +176,76 @@ class DeployAgent:
             conn.commit()
         logger.info("Deployment log database ready at %s", self.db_path)
 
-    def _validate_decision(self, decision: dict) -> tuple[bool, str]:
-        """Validate a decision before execution. Returns (is_valid, reason)."""
+    def _validate_decision(self, decision: dict) -> tuple[bool, str, str]:
+        """Validate a decision before execution.
+
+        Returns ``(is_valid, reason, approval_status)`` where
+        *approval_status* is one of ``auto_approved``, ``awaiting_approval``,
+        ``rejected``, or ``expired``.
+        """
         action = decision.get("action")
 
         if action not in VALID_ACTIONS:
-            return False, f"Unknown action: {action}"
+            return False, f"Unknown action: {action}", "rejected"
 
         if action == ScalingAction.HOLD.value:
-            return False, "Action is 'hold' — nothing to execute"
+            return False, "Action is 'hold' — nothing to execute", "rejected"
+
+        # --- Decision expiration check ---
+        decision_ts = decision.get("timestamp")
+        if decision_ts:
+            try:
+                decision_time = datetime.fromisoformat(decision_ts)
+                if decision_time.tzinfo is None:
+                    decision_time = decision_time.replace(tzinfo=timezone.utc)
+                age = (datetime.now(timezone.utc) - decision_time).total_seconds()
+                if age > DECISION_MAX_AGE_MINUTES * 60:
+                    return (
+                        False,
+                        f"Decision expired: age {age / 60:.1f} min > "
+                        f"max {DECISION_MAX_AGE_MINUTES} min",
+                        "expired",
+                    )
+            except (ValueError, TypeError):
+                pass  # Cannot parse — skip expiration check
+
+        # --- Blackout window check ---
+        if BLACKOUT_WINDOW_UTC is not None:
+            current_hour = datetime.now(timezone.utc).hour
+            start_h, end_h = BLACKOUT_WINDOW_UTC
+            in_blackout = (
+                (start_h <= current_hour < end_h)
+                if start_h < end_h
+                else (current_hour >= start_h or current_hour < end_h)
+            )
+            if in_blackout:
+                return (
+                    False,
+                    f"Blackout window active ({start_h:02d}:00–{end_h:02d}:00 UTC)",
+                    "rejected",
+                )
 
         if decision.get("confidence") != CONFIDENCE_THRESHOLD:
-            return False, f"Confidence '{decision.get('confidence')}' below threshold '{CONFIDENCE_THRESHOLD}'"
+            return (
+                False,
+                f"Confidence '{decision.get('confidence')}' below threshold "
+                f"'{CONFIDENCE_THRESHOLD}'",
+                "rejected",
+            )
 
+        # --- HIGH-risk approval routing ---
         if decision.get("risk_level") == RiskLevel.HIGH.value:
-            return False, "Risk level is HIGH — requires manual approval"
+            return (
+                False,
+                "Risk level is HIGH — requires approval",
+                "awaiting_approval",
+            )
 
         target = decision.get("recommended_size")
         if not target or target not in VM_SIZE_CATALOG:
-            return False, f"Invalid or missing target VM size: {target}"
+            return False, f"Invalid or missing target VM size: {target}", "rejected"
 
-        return True, "All pre-flight checks passed"
+        return True, "All pre-flight checks passed", "auto_approved"
 
     def _parse_resource_id(self, resource_id: str) -> tuple[str, str]:
         """Extract resource group and VM name from Azure resource ID."""
@@ -405,35 +464,93 @@ class DeployAgent:
             log_entry["id"] = self._log_deployment(log_entry)
             return log_entry
 
-        # 1. Pre-flight validation
-        is_valid, reason = self._validate_decision(decision)
+        # 1. Pre-flight validation (includes expiration, blackout, approval)
+        is_valid, reason, approval_status = self._validate_decision(decision)
+
         if not is_valid:
-            logger.warning("Decision rejected during pre-flight: %s", reason)
-            sm.transition(DeploymentStatus.REJECTED, reason)
-            self._update_decision_status(decision_id, sm.state)
-            log_entry = {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "decision_id": decision_id,
-                "resource_id": decision.get("resource_id", "unknown"),
-                "action": action,
-                "previous_size": self.current_vm_size,
-                "target_size": decision.get("recommended_size"),
-                "status": sm.state.value,
-                "dry_run": self.dry_run,
-                "error_message": reason,
-                "execution_details": "Rejected by pre-flight validation.",
-            }
-            log_entry["id"] = self._log_deployment(log_entry)
-            return log_entry
+            # Route HIGH-risk through AWAITING_APPROVAL instead of flat rejection
+            if approval_status == "awaiting_approval":
+                logger.info("HIGH-risk decision routed to AWAITING_APPROVAL.")
+                sm.transition(DeploymentStatus.AWAITING_APPROVAL, reason)
+                self._update_decision_status(decision_id, sm.state)
+
+                # Audit the approval-gate event
+                self.audit.log_event(
+                    event_type="approval",
+                    actor="DeployAgent",
+                    action=action,
+                    risk_level=decision.get("risk_level"),
+                    approval_status="awaiting_approval",
+                    before_state=self.current_vm_size,
+                    after_state=decision.get("recommended_size"),
+                    dry_run=self.dry_run,
+                    details=reason,
+                )
+
+                # In dry-run / demo mode, auto-approve after logging the gate
+                if self.dry_run:
+                    logger.info("Dry-run mode: auto-approving HIGH-risk decision.")
+                    sm.transition(DeploymentStatus.APPROVED, "Auto-approved (dry-run)")
+                    approval_status = "auto_approved"
+                    is_valid = True
+                else:
+                    # Live mode: reject until a human approves
+                    sm.transition(DeploymentStatus.REJECTED, reason)
+
+            if not is_valid:
+                logger.warning("Decision rejected during pre-flight: %s", reason)
+                if sm.state != DeploymentStatus.REJECTED:
+                    sm.transition(DeploymentStatus.REJECTED, reason)
+                self._update_decision_status(decision_id, sm.state)
+
+                self.audit.log_event(
+                    event_type="deployment",
+                    actor="DeployAgent",
+                    action=action,
+                    risk_level=decision.get("risk_level"),
+                    approval_status=approval_status,
+                    before_state=self.current_vm_size,
+                    after_state=decision.get("recommended_size"),
+                    dry_run=self.dry_run,
+                    details=f"Rejected: {reason}",
+                )
+
+                log_entry = {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "decision_id": decision_id,
+                    "resource_id": decision.get("resource_id", "unknown"),
+                    "action": action,
+                    "previous_size": self.current_vm_size,
+                    "target_size": decision.get("recommended_size"),
+                    "status": sm.state.value,
+                    "dry_run": self.dry_run,
+                    "error_message": reason,
+                    "execution_details": f"Rejected by pre-flight validation ({approval_status}).",
+                }
+                log_entry["id"] = self._log_deployment(log_entry)
+                return log_entry
 
         # 2. Approve & begin execution
-        sm.transition(DeploymentStatus.APPROVED, reason)
+        if sm.state != DeploymentStatus.APPROVED:
+            sm.transition(DeploymentStatus.APPROVED, reason)
         sm.transition(DeploymentStatus.EXECUTING, "Execution started")
         self._update_decision_status(decision_id, sm.state)
 
         previous_size = self.current_vm_size
         target_size = decision["recommended_size"]
         resource_id = decision.get("resource_id", "unknown")
+
+        # Compute decision age for audit trail
+        decision_age_sec: float | None = None
+        decision_ts = decision.get("timestamp")
+        if decision_ts:
+            try:
+                dt = datetime.fromisoformat(decision_ts)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                decision_age_sec = (datetime.now(timezone.utc) - dt).total_seconds()
+            except (ValueError, TypeError):
+                pass
 
         # 3. Execute
         if self.dry_run:
@@ -512,6 +629,34 @@ class DeployAgent:
             "execution_details": exec_details,
         }
         log_entry["id"] = self._log_deployment(log_entry)
+
+        # 8. Emit structured audit event
+        rollback_outcome = None
+        if sm.state == DeploymentStatus.ROLLED_BACK:
+            rollback_outcome = "success"  # auto-rollback fired
+        self.audit.log_event(
+            event_type="deployment",
+            actor="DeployAgent",
+            action=action,
+            risk_level=decision.get("risk_level"),
+            approval_status=approval_status,
+            before_state=previous_size,
+            after_state=target_size if sm.state in (
+                DeploymentStatus.COMPLETED, DeploymentStatus.DRY_RUN
+            ) else previous_size,
+            metric_inputs=decision.get("forecast_summary"),
+            thresholds={
+                "confidence_threshold": CONFIDENCE_THRESHOLD,
+                "decision_max_age_min": DECISION_MAX_AGE_MINUTES,
+                "blackout_window_utc": BLACKOUT_WINDOW_UTC,
+            },
+            validation_result="pass" if validation_ok else ("fail" if validation_msg else "skipped"),
+            rollback_outcome=rollback_outcome,
+            decision_age_sec=decision_age_sec,
+            dry_run=self.dry_run,
+            details=exec_details,
+        )
+
         return log_entry
 
     def rollback_deployment(self, deployment_id: int) -> dict:

@@ -47,6 +47,7 @@ if _PROJECT_ROOT not in sys.path:
 from config.settings import DB_PATH
 from Agents.agent_monitor import MonitorAgent
 from Agents.agent_forecast import ForecastAgent
+from Agents.audit_logger import AuditLogger
 from Agents.state_machines import (
     ConfidenceLevel,
     CooldownState,
@@ -100,12 +101,14 @@ class OptimizeAgent:
         current_vm_size: str = "Standard_B2s",
         db_path: str | None = None,
         dry_run: bool = True,
+        audit_path: str | None = None,
     ):
         self.monitor = monitor
         self.forecaster = forecaster
         self._tier_sm = VMTierStateMachine(current_vm_size)
         self.db_path = db_path or DB_PATH
         self.dry_run = dry_run
+        self.audit = AuditLogger(path=audit_path)
         
         self._init_db()
         logger.info(
@@ -431,6 +434,27 @@ class OptimizeAgent:
 
         self._log_decision(decision)
         logger.info("Decision: %s | Reason: %s", decision["action"].upper(), decision["reason"])
+
+        # 10. Emit structured audit event
+        self.audit.log_event(
+            event_type="decision",
+            actor="OptimizeAgent",
+            action=action,
+            risk_level=risk_level,
+            approval_status="pending",
+            before_state=self.current_vm_size,
+            after_state=recommended_size,
+            metric_inputs=forecast_summary,
+            thresholds={
+                "downsize_upper": DOWNSIZE_UPPER_THRESHOLD,
+                "upsize_lower": UPSIZE_LOWER_THRESHOLD,
+                "memory_headroom_ratio": MEMORY_HEADROOM_RATIO,
+                "cooldown_minutes": COOLDOWN_MINUTES,
+            },
+            dry_run=self.dry_run,
+            details=reason,
+        )
+
         return decision
 
     def get_decision_history(self, limit: int = 20) -> pd.DataFrame:

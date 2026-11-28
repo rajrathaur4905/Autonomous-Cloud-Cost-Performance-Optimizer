@@ -581,6 +581,147 @@ class TestAgentStateMachines(unittest.TestCase):
         sm.transition(DeploymentStatus.COMPLETED, "all good")
         self.assertEqual(sm.state, DeploymentStatus.COMPLETED)
 
+    # ------------------------------------------------------------------
+    #  Structured Audit Log, Approval Routing & Expiration Tests
+    # ------------------------------------------------------------------
+    def test_audit_logger_append_only_jsonl(self):
+        """AuditLogger writes append-only JSONL records with full provenance."""
+        from Agents.audit_logger import AuditLogger, RULE_VERSION
+
+        audit_path = os.path.join(self.tmp.name, "audit.jsonl")
+        audit = AuditLogger(path=audit_path)
+
+        rec1 = audit.log_event(
+            event_type="decision",
+            actor="OptimizeAgent",
+            action="downsize",
+            risk_level="LOW",
+            approval_status="pending",
+            before_state="Standard_B2s",
+            after_state="Standard_B1ms",
+            metric_inputs={"avg_predicted": 10.0},
+            thresholds={"downsize_upper": 20.0},
+            dry_run=True,
+            details="Low CPU",
+        )
+        rec2 = audit.log_event(
+            event_type="deployment",
+            actor="DeployAgent",
+            action="downsize",
+            risk_level="LOW",
+            approval_status="auto_approved",
+            before_state="Standard_B2s",
+            after_state="Standard_B1ms",
+            validation_result="pass",
+            dry_run=True,
+            details="Dry run OK",
+        )
+
+        records = audit.read_log(last_n=10)
+        self.assertEqual(len(records), 2)
+        self.assertEqual(records[0]["event_id"], rec1["event_id"])
+        self.assertEqual(records[0]["rule_version"], RULE_VERSION)
+        self.assertEqual(records[1]["event_id"], rec2["event_id"])
+        self.assertEqual(records[1]["validation_result"], "pass")
+
+    def test_high_risk_approval_routing_dry_run_vs_live(self):
+        """HIGH-risk decisions route through AWAITING_APPROVAL: auto-approved in dry_run, rejected in live."""
+        audit_path = os.path.join(self.tmp.name, "audit.jsonl")
+
+        # Dry-run: HIGH risk should route through AWAITING_APPROVAL, log approval event, and auto-approve
+        deployer_dry = DeployAgent(
+            current_vm_size="Standard_B2s",
+            db_path=self.db_path,
+            dry_run=True,
+            audit_path=audit_path,
+        )
+        with patch("Agents.agent_deploy.BLACKOUT_WINDOW_UTC", None):
+            res_dry = deployer_dry.execute_decision({
+                "action": "downsize",
+                "confidence": "high",
+                "risk_level": "HIGH",
+                "recommended_size": "Standard_B1ms",
+                "resource_id": "vm-1",
+            })
+        self.assertEqual(res_dry["status"], DeploymentStatus.DRY_RUN.value)
+
+        from Agents.audit_logger import AuditLogger
+        events = AuditLogger(path=audit_path).read_log()
+        event_types = [e["event_type"] for e in events]
+        self.assertIn("approval", event_types)
+        self.assertIn("deployment", event_types)
+
+        # Live mode: HIGH risk should route to AWAITING_APPROVAL then REJECTED (awaiting human approval)
+        with patch("Agents.agent_deploy.ComputeManagementClient"), \
+             patch("Agents.agent_deploy.build_azure_credential", return_value=(MagicMock(), AuthMode.DEFAULT_CREDENTIAL)), \
+             patch("Agents.agent_deploy.BLACKOUT_WINDOW_UTC", None):
+            deployer_live = DeployAgent(
+                current_vm_size="Standard_B2s",
+                db_path=self.db_path,
+                dry_run=False,
+                subscription_id="11111111-2222-3333-4444-555555555555",
+                audit_path=audit_path,
+            )
+            res_live = deployer_live.execute_decision({
+                "action": "downsize",
+                "confidence": "high",
+                "risk_level": "HIGH",
+                "recommended_size": "Standard_B1ms",
+                "resource_id": "/subscriptions/1111/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm",
+            })
+        self.assertEqual(res_live["status"], DeploymentStatus.REJECTED.value)
+        self.assertIn("awaiting_approval", res_live["execution_details"])
+
+    def test_decision_expiration_and_blackout_window(self):
+        """Expired decisions and decisions during blackout window should be rejected."""
+        audit_path = os.path.join(self.tmp.name, "audit.jsonl")
+        deployer = DeployAgent(
+            current_vm_size="Standard_B2s",
+            db_path=self.db_path,
+            dry_run=True,
+            audit_path=audit_path,
+        )
+
+        # 1. Expired decision (60 minutes old > 30 min max)
+        stale_ts = (datetime.now(timezone.utc) - timedelta(minutes=60)).isoformat()
+        with patch("Agents.agent_deploy.BLACKOUT_WINDOW_UTC", None):
+            res_expired = deployer.execute_decision({
+                "timestamp": stale_ts,
+                "action": "downsize",
+                "confidence": "high",
+                "risk_level": "LOW",
+                "recommended_size": "Standard_B1ms",
+                "resource_id": "vm-1",
+            })
+        self.assertEqual(res_expired["status"], DeploymentStatus.REJECTED.value)
+        self.assertIn("expired", res_expired["error_message"].lower())
+
+        # 2. Blackout window active (simulate current UTC hour inside blackout)
+        current_utc_hour = datetime.now(timezone.utc).hour
+        blackout = (current_utc_hour, (current_utc_hour + 1) % 24)
+        with patch("Agents.agent_deploy.BLACKOUT_WINDOW_UTC", blackout):
+            res_blackout = deployer.execute_decision({
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "action": "downsize",
+                "confidence": "high",
+                "risk_level": "LOW",
+                "recommended_size": "Standard_B1ms",
+                "resource_id": "vm-1",
+            })
+        self.assertEqual(res_blackout["status"], DeploymentStatus.REJECTED.value)
+        self.assertIn("Blackout window active", res_blackout["error_message"])
+
+    def test_awaiting_approval_state_machine_transitions(self):
+        """AWAITING_APPROVAL transitions to APPROVED or REJECTED cleanly."""
+        sm = DeploymentStateMachine()
+        sm.transition(DeploymentStatus.AWAITING_APPROVAL, "HIGH risk")
+        self.assertEqual(sm.state, DeploymentStatus.AWAITING_APPROVAL)
+        self.assertTrue(sm.can_transition(DeploymentStatus.APPROVED))
+        self.assertTrue(sm.can_transition(DeploymentStatus.REJECTED))
+        self.assertFalse(sm.can_transition(DeploymentStatus.EXECUTING))
+        sm.transition(DeploymentStatus.APPROVED, "Human approved")
+        self.assertEqual(sm.state, DeploymentStatus.APPROVED)
+
 
 if __name__ == "__main__":
     unittest.main()
