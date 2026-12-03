@@ -103,12 +103,14 @@ class DeployAgent:
         dry_run: bool = DRY_RUN_DEFAULT,
         subscription_id: str | None = None,
         audit_path: str | None = None,
+        actor: str | None = None,
     ):
         self._tier_sm = VMTierStateMachine(current_vm_size)
         self.db_path = db_path or DB_PATH
         self.dry_run = dry_run
         self.subscription_id = subscription_id or AZURE_SUBSCRIPTION_ID
         self.auth_mode: AuthMode | None = None
+        self.actor = actor or "DeployAgent"
         self.audit = AuditLogger(path=audit_path)
 
         self._init_db()
@@ -477,7 +479,7 @@ class DeployAgent:
                 # Audit the approval-gate event
                 self.audit.log_event(
                     event_type="approval",
-                    actor="DeployAgent",
+                    actor=self.actor,
                     action=action,
                     risk_level=decision.get("risk_level"),
                     approval_status="awaiting_approval",
@@ -505,7 +507,7 @@ class DeployAgent:
 
                 self.audit.log_event(
                     event_type="deployment",
-                    actor="DeployAgent",
+                    actor=self.actor,
                     action=action,
                     risk_level=decision.get("risk_level"),
                     approval_status=approval_status,
@@ -636,7 +638,7 @@ class DeployAgent:
             rollback_outcome = "success"  # auto-rollback fired
         self.audit.log_event(
             event_type="deployment",
-            actor="DeployAgent",
+            actor=self.actor,
             action=action,
             risk_level=decision.get("risk_level"),
             approval_status=approval_status,
@@ -790,15 +792,41 @@ if __name__ == "__main__":
         help="Disable dry run mode (WARNING: WILL MODIFY AZURE RESOURCES)",
     )
     parser.add_argument(
+        "--admin-token",
+        type=str,
+        default=None,
+        help="Operator token (OPTICLOUD_ADMIN_TOKEN) required when --no-dry-run is used",
+    )
+    parser.add_argument(
         "--history",
         action="store_true",
         help="Print the deployment history instead of executing",
     )
     args = parser.parse_args()
 
+    from Agents.auth_guard import resolve_cli_actor, verify_live_execution_auth
+
+    cli_actor = resolve_cli_actor()
+    is_dry = not args.no_dry_run
+    auth_ok, auth_msg = verify_live_execution_auth(
+        dry_run=is_dry, admin_token=args.admin_token
+    )
+    if not auth_ok:
+        AuditLogger().log_event(
+            event_type="security",
+            actor=cli_actor,
+            action="cli_deploy",
+            approval_status="denied",
+            dry_run=is_dry,
+            details=auth_msg,
+        )
+        print(f"\nSECURITY ERROR: {auth_msg}")
+        sys.exit(1)
+
     agent = DeployAgent(
         current_vm_size=args.vm_size,
-        dry_run=not args.no_dry_run
+        dry_run=is_dry,
+        actor=cli_actor,
     )
 
     if args.history:

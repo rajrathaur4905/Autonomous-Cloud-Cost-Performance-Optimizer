@@ -33,6 +33,8 @@ from Agents.agent_forecast import ForecastAgent
 from Agents.agent_optimize import OptimizeAgent
 from Agents.agent_deploy import DeployAgent
 from Agents.agent_explain import ExplainAgent
+from Agents.audit_logger import AuditLogger
+from Agents.auth_guard import resolve_cli_actor, verify_live_execution_auth
 from Agents.state_machines import DataSourceMode, is_azure_configured
 
 logger = logging.getLogger("pipeline_orchestrator")
@@ -74,8 +76,28 @@ def run_pipeline(
     current_vm_size: str | None = None,
     dry_run: bool = True,
     db_path: str = DB_PATH,
+    actor: str | None = None,
+    admin_token: str | None = None,
 ) -> dict[str, Any]:
     """Execute the full 5-agent optimization loop and return a structured result."""
+    resolved_actor = actor or resolve_cli_actor()
+
+    auth_ok, auth_msg = verify_live_execution_auth(dry_run=dry_run, admin_token=admin_token)
+    if not auth_ok:
+        AuditLogger().log_event(
+            event_type="security",
+            actor=resolved_actor,
+            action="run_pipeline",
+            approval_status="denied",
+            dry_run=dry_run,
+            details=auth_msg,
+        )
+        return {
+            "ok": False,
+            "mode": "unauthorized",
+            "error": auth_msg,
+        }
+
     monitor, is_live_azure = get_monitor(db_path=db_path)
     data_source_mode = (
         DataSourceMode.AZURE_LIVE if is_live_azure else DataSourceMode.LOCAL_SQLITE
@@ -105,13 +127,14 @@ def run_pipeline(
 
     optimizer = OptimizeAgent(
         monitor, forecaster, current_vm_size=resolved_vm_size,
-        db_path=db_path, dry_run=dry_run,
+        db_path=db_path, dry_run=dry_run, actor=resolved_actor,
     )
     decision = optimizer.evaluate(metric=metric, horizon_hours=horizon_hours)
     decision["id"] = _latest_row_id(db_path, "optimization_decisions")
 
     deployer = DeployAgent(
-        current_vm_size=resolved_vm_size, db_path=db_path, dry_run=dry_run
+        current_vm_size=resolved_vm_size, db_path=db_path,
+        dry_run=dry_run, actor=resolved_actor,
     )
     deployment = deployer.execute_decision(decision)
     if deployment.get("id") is None:

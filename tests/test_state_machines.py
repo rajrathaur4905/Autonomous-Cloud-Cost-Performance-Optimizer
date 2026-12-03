@@ -722,6 +722,66 @@ class TestAgentStateMachines(unittest.TestCase):
         sm.transition(DeploymentStatus.APPROVED, "Human approved")
         self.assertEqual(sm.state, DeploymentStatus.APPROVED)
 
+    # ------------------------------------------------------------------
+    #  RBAC Auth & CLI Execution Guard Tests
+    # ------------------------------------------------------------------
+    def test_auth_guard_rbac_and_live_token(self):
+        """authenticate_user validates roles and verify_live_execution_auth gates live runs."""
+        from Agents.auth_guard import (
+            UserRole,
+            authenticate_user,
+            resolve_cli_actor,
+            verify_live_execution_auth,
+        )
+
+        admin = authenticate_user("sre-admin", "opticloud-sre-2026")
+        self.assertIsNotNone(admin)
+        self.assertEqual(admin["role"], UserRole.ADMIN.value)
+
+        viewer = authenticate_user("finops-viewer", "viewer-2026")
+        self.assertIsNotNone(viewer)
+        self.assertEqual(viewer["role"], UserRole.VIEWER.value)
+
+        self.assertIsNone(authenticate_user("sre-admin", "wrong-pass"))
+        self.assertIsNone(authenticate_user("unknown", "opticloud-sre-2026"))
+
+        self.assertTrue(resolve_cli_actor().startswith("CLI:"))
+
+        # Dry-run always allowed
+        ok_dry, _ = verify_live_execution_auth(dry_run=True)
+        self.assertTrue(ok_dry)
+
+        # Live blocked when OPTICLOUD_ADMIN_TOKEN unset
+        with patch.dict(os.environ, {"OPTICLOUD_ADMIN_TOKEN": ""}, clear=False):
+            ok_no_cfg, msg = verify_live_execution_auth(dry_run=False, admin_token="any")
+            self.assertFalse(ok_no_cfg)
+            self.assertIn("not configured", msg)
+
+        # Live gated by token match
+        with patch.dict(os.environ, {"OPTICLOUD_ADMIN_TOKEN": "secret-tok-99"}, clear=False):
+            ok_bad, _ = verify_live_execution_auth(dry_run=False, admin_token="wrong")
+            self.assertFalse(ok_bad)
+            ok_good, _ = verify_live_execution_auth(dry_run=False, admin_token="secret-tok-99")
+            self.assertTrue(ok_good)
+
+    def test_pipeline_blocks_unauthorized_live_run(self):
+        """run_pipeline(dry_run=False) fails fast without a valid OPTICLOUD_ADMIN_TOKEN."""
+        with patch.dict(os.environ, {"OPTICLOUD_ADMIN_TOKEN": "tok-123"}, clear=False):
+            res = run_pipeline(dry_run=False, db_path=self.db_path, admin_token="bad-tok")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["mode"], "unauthorized")
+
+    def test_dashboard_rbac_blocks_viewer_pipeline_trigger(self):
+        """Dashboard trigger_pipeline must reject viewer role server-side."""
+        import dashboard.app as dash_app
+
+        pill, trig, stage = dash_app.trigger_pipeline(
+            1, 0, {"username": "finops-viewer", "role": "viewer"}
+        )
+        self.assertEqual(stage, PipelineStage.ERROR.value)
+        self.assertEqual(trig, 0)
+        self.assertIn("Access Denied", str(pill.children))
+
 
 if __name__ == "__main__":
     unittest.main()

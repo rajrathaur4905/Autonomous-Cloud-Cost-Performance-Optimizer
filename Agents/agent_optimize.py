@@ -102,12 +102,14 @@ class OptimizeAgent:
         db_path: str | None = None,
         dry_run: bool = True,
         audit_path: str | None = None,
+        actor: str | None = None,
     ):
         self.monitor = monitor
         self.forecaster = forecaster
         self._tier_sm = VMTierStateMachine(current_vm_size)
         self.db_path = db_path or DB_PATH
         self.dry_run = dry_run
+        self.actor = actor or "OptimizeAgent"
         self.audit = AuditLogger(path=audit_path)
         
         self._init_db()
@@ -438,7 +440,7 @@ class OptimizeAgent:
         # 10. Emit structured audit event
         self.audit.log_event(
             event_type="decision",
-            actor="OptimizeAgent",
+            actor=self.actor,
             action=action,
             risk_level=risk_level,
             approval_status="pending",

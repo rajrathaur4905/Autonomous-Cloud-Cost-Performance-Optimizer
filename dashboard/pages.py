@@ -60,7 +60,19 @@ def _chart(title, gid, h=280, subtitle=None, right=None):
 #  Overview
 # ═══════════════════════════════════════════════════════════════════════════
 
-def overview():
+def overview(can_execute: bool = True):
+    run_btn = html.Button(
+        [
+            html.I(className='fa-solid fa-play' if can_execute else 'fa-solid fa-lock'),
+            'Run AI Pipeline' if can_execute else 'Admin Only (Read-Only)',
+        ],
+        id='run-pipeline-btn',
+        className='primary-btn',
+        n_clicks=0,
+        disabled=not can_execute,
+        style={} if can_execute else {'opacity': '0.5', 'cursor': 'not-allowed'},
+    )
+
     return html.Div(className='page-wrap', children=[
         dcc.Interval(id='ov-tick', interval=30_000, n_intervals=0),
 
@@ -100,10 +112,7 @@ def overview():
                 ]),
             ]),
             html.Div(className='hero-actions', children=[
-                html.Button([
-                    html.I(className='fa-solid fa-play'),
-                    'Run AI Pipeline',
-                ], id='run-pipeline-btn', className='primary-btn', n_clicks=0),
+                run_btn,
                 dcc.Loading(
                     type='dot', color='#38bdf8',
                     children=html.Div(id='pipeline-status', className='pipeline-status'),

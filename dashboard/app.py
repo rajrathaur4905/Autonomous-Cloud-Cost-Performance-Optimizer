@@ -24,6 +24,8 @@ import pandas as pd
 
 import db
 import pages
+from Agents.audit_logger import AuditLogger
+from Agents.auth_guard import UserRole, authenticate_user
 from Agents.state_machines import ForecastChartMode, PipelineStage
 
 logger = logging.getLogger("opticloud_dashboard")
@@ -181,24 +183,221 @@ topbar = html.Div(className='topbar', children=[
         ]),
     ]),
     html.Div(className='topbar-right', children=[
-        html.Div(className='env-badge', children=[
+        html.Div(
+            id='user-role-badge',
+            className='env-badge',
+            style={'marginRight': '10px'},
+            children=[
+                html.I(className='fa-solid fa-user-shield'),
+                html.Span(id='user-role-text', children='Guest'),
+            ],
+        ),
+        html.Div(className='env-badge', style={'marginRight': '10px'}, children=[
             html.I(className='fa-solid fa-layer-group'),
             html.Span(id='env-badge-text', children='Dry-Run Mode'),
         ]),
+        html.Button(
+            [html.I(className='fa-solid fa-right-from-bracket'), ' Sign Out'],
+            id='logout-btn',
+            n_clicks=0,
+            style={
+                'background': 'rgba(255, 100, 124, 0.12)',
+                'color': '#ff647c',
+                'border': '1px solid rgba(255, 100, 124, 0.3)',
+                'borderRadius': '10px',
+                'padding': '7px 14px',
+                'fontSize': '12px',
+                'fontWeight': '600',
+                'cursor': 'pointer',
+                'display': 'inline-flex',
+                'alignItems': 'center',
+                'gap': '6px',
+            },
+        ),
     ]),
 ])
+
+
+def _login_view():
+    """Enterprise RBAC Sign-In Gate rendered when no active session exists."""
+    input_style = {
+        'width': '100%',
+        'padding': '11px 14px',
+        'borderRadius': '10px',
+        'border': '1px solid rgba(148, 163, 184, 0.2)',
+        'background': 'rgba(15, 23, 42, 0.85)',
+        'color': '#e7eef8',
+        'fontSize': '14px',
+        'outline': 'none',
+        'boxSizing': 'border-box',
+        'marginTop': '6px',
+    }
+    return html.Div(
+        style={
+            'minHeight': '100vh',
+            'display': 'flex',
+            'alignItems': 'center',
+            'justifyContent': 'center',
+            'background': 'radial-gradient(circle at top, #0f1b33 0%, #070b13 70%)',
+            'padding': '24px',
+            'fontFamily': 'Inter, system-ui, -apple-system, sans-serif',
+        },
+        children=[
+            html.Div(
+                style={
+                    'width': '100%',
+                    'maxWidth': '410px',
+                    'background': 'rgba(12, 21, 36, 0.92)',
+                    'border': '1px solid rgba(56, 189, 248, 0.22)',
+                    'borderRadius': '18px',
+                    'padding': '32px',
+                    'boxShadow': '0 24px 60px rgba(0, 0, 0, 0.55)',
+                },
+                children=[
+                    html.Div(
+                        style={'display': 'flex', 'alignItems': 'center', 'gap': '12px', 'marginBottom': '22px'},
+                        children=[
+                            html.Div(className='brand-mark', children=[html.I(className='fa-solid fa-bolt')]),
+                            html.Div([
+                                html.H2('OptiCloud.ai', style={'margin': 0, 'color': '#e7eef8', 'fontSize': '20px'}),
+                                html.Span('Enterprise FinOps Control Plane', style={'color': '#7c8ea6', 'fontSize': '12px'}),
+                            ]),
+                        ],
+                    ),
+                    html.Label('Username', style={'color': '#94a3b8', 'fontSize': '12px', 'fontWeight': '600'}),
+                    dcc.Input(id='login-user', type='text', placeholder='sre-admin or finops-viewer', style=input_style),
+                    html.Div(style={'height': '14px'}),
+                    html.Label('Password', style={'color': '#94a3b8', 'fontSize': '12px', 'fontWeight': '600'}),
+                    dcc.Input(id='login-pass', type='password', placeholder='Enter password', style=input_style),
+                    html.Div(id='login-error', style={'color': '#ff647c', 'fontSize': '12px', 'marginTop': '12px', 'minHeight': '18px'}),
+                    html.Button(
+                        [html.I(className='fa-solid fa-shield-halved'), ' Sign In'],
+                        id='login-btn',
+                        className='primary-btn',
+                        n_clicks=0,
+                        style={'width': '100%', 'justifyContent': 'center', 'marginTop': '8px'},
+                    ),
+                    html.Div(
+                        style={
+                            'marginTop': '20px',
+                            'paddingTop': '14px',
+                            'borderTop': '1px solid rgba(148, 163, 184, 0.12)',
+                            'fontSize': '11px',
+                            'color': '#7c8ea6',
+                            'lineHeight': '1.6',
+                        },
+                        children=[
+                            html.Strong('Demo Roles (configured via .env):', style={'color': '#94a3b8'}),
+                            html.Br(),
+                            '• SRE Admin: ', html.Code('sre-admin'), ' / ', html.Code('opticloud-sre-2026'),
+                            html.Br(),
+                            '• FinOps Viewer: ', html.Code('finops-viewer'), ' / ', html.Code('viewer-2026'),
+                        ],
+                    ),
+                ],
+            )
+        ],
+    )
+
 
 app.layout = html.Div([
     dcc.Location(id='url', refresh=False),
     dcc.Store(id='_'),
+    dcc.Store(id='auth-session', storage_type='session', data=None),
     dcc.Store(id='pipeline-trigger', data=0),
     dcc.Store(id='pipeline-state', data=PipelineStage.IDLE.value),
-    sidebar,
-    html.Div(className='main-content', children=[
-        topbar,
-        html.Div(id='page'),
-    ]),
+    html.Div(id='auth-root'),
 ])
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  Routing & Global Status
+# ═══════════════════════════════════════════════════════════════════════════
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  Authentication & RBAC Gate
+# ═══════════════════════════════════════════════════════════════════════════
+
+@app.callback(
+    Output('auth-root', 'children'),
+    Input('auth-session', 'data'),
+)
+def render_auth_root(session):
+    if not session or not session.get('username'):
+        return _login_view()
+    return html.Div([
+        sidebar,
+        html.Div(className='main-content', children=[
+            topbar,
+            html.Div(id='page'),
+        ]),
+    ])
+
+
+@app.callback(
+    Output('auth-session', 'data', allow_duplicate=True),
+    Output('login-error', 'children'),
+    Input('login-btn', 'n_clicks'),
+    Input('login-pass', 'n_submit'),
+    State('login-user', 'value'),
+    State('login-pass', 'value'),
+    prevent_initial_call=True,
+)
+def handle_login(n_clicks, n_submit, username, password):
+    if not (n_clicks or n_submit):
+        return dash.no_update, ''
+    user = authenticate_user(username, password)
+    if not user:
+        AuditLogger().log_event(
+            event_type='security',
+            actor=f'Dashboard:{username or "unknown"}',
+            action='login',
+            approval_status='denied',
+            dry_run=True,
+            details='Invalid dashboard login attempt',
+        )
+        return dash.no_update, 'Invalid username or password.'
+
+    AuditLogger().log_event(
+        event_type='security',
+        actor=f'Dashboard:{user["username"]}',
+        action='login',
+        approval_status='authenticated',
+        dry_run=True,
+        details=f'Signed in with role={user["role"]}',
+    )
+    return user, ''
+
+
+@app.callback(
+    Output('auth-session', 'data', allow_duplicate=True),
+    Input('logout-btn', 'n_clicks'),
+    State('auth-session', 'data'),
+    prevent_initial_call=True,
+)
+def handle_logout(n_clicks, session):
+    if not n_clicks:
+        return dash.no_update
+    if session and session.get('username'):
+        AuditLogger().log_event(
+            event_type='security',
+            actor=f'Dashboard:{session["username"]}',
+            action='logout',
+            approval_status='signed_out',
+            dry_run=True,
+            details='User signed out from dashboard',
+        )
+    return None
+
+
+@app.callback(
+    Output('user-role-text', 'children'),
+    Input('auth-session', 'data'),
+)
+def update_user_badge(session):
+    if not session:
+        return 'Guest'
+    return f'{session.get("username")} · {session.get("label", session.get("role"))}'
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -227,11 +426,16 @@ _TITLES = {
     Output('page-title', 'children'),
     Output('breadcrumb-text', 'children'),
     Input('url', 'pathname'),
+    Input('auth-session', 'data'),
 )
-def route(path):
-    page_fn = _PAGES.get(path, pages.overview)
+def route(path, session):
+    can_exec = bool(session and session.get('role') == UserRole.ADMIN.value)
+    if path in ('/', '/overview') or path not in _PAGES:
+        page_el = pages.overview(can_execute=can_exec)
+    else:
+        page_el = _PAGES[path]()
     t, b = _TITLES.get(path, ('Dashboard', 'Overview'))
-    return page_fn(), t, b
+    return page_el, t, b
 
 
 @app.callback(
@@ -279,11 +483,28 @@ app.clientside_callback(
     Output('pipeline-state', 'data'),
     Input('run-pipeline-btn', 'n_clicks'),
     State('pipeline-trigger', 'data'),
+    State('auth-session', 'data'),
     prevent_initial_call=True,
 )
-def trigger_pipeline(n_clicks, current):
+def trigger_pipeline(n_clicks, current, session):
     if not n_clicks:
         return '', current or 0, PipelineStage.IDLE.value
+
+    if not session or session.get('role') != UserRole.ADMIN.value:
+        actor = f'Dashboard:{(session or {}).get("username", "anonymous")}'
+        AuditLogger().log_event(
+            event_type='security',
+            actor=actor,
+            action='run_pipeline',
+            approval_status='denied',
+            dry_run=True,
+            details='RBAC denied: viewer/unauthenticated user attempted pipeline run',
+        )
+        return html.Span(
+            'Access Denied: SRE Admin role required to run pipeline.',
+            className='status-pill err',
+        ), current or 0, PipelineStage.ERROR.value
+
     if not _PIPELINE_AVAILABLE or run_pipeline is None:
         return html.Span(
             'Pipeline agents unavailable (check dependencies).',
@@ -291,7 +512,12 @@ def trigger_pipeline(n_clicks, current):
         ), current or 0, PipelineStage.ERROR.value
 
     try:
-        res = run_pipeline(dry_run=True, current_vm_size=None, db_path=db._DB)
+        res = run_pipeline(
+            dry_run=True,
+            current_vm_size=None,
+            db_path=db._DB,
+            actor=f'Dashboard:{session["username"]}',
+        )
         if not res.get('ok'):
             return html.Span(
                 res.get('error', 'Pipeline did not complete.'),
