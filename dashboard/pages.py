@@ -51,8 +51,8 @@ def _chart(title, gid, h=280, subtitle=None, right=None):
         head_children.append(right)
     return html.Div(className='panel', children=[
         html.Div(className='panel-head', children=head_children),
-        dcc.Graph(id=gid, config={'displayModeBar': False},
-                  style={'height': f'{h}px'}),
+        dcc.Graph(id=gid, config={'displayModeBar': False, 'responsive': True},
+                  style={'height': f'{h}px', 'width': '100%'}),
     ])
 
 
@@ -114,7 +114,7 @@ def overview(can_execute: bool = True):
             html.Div(className='hero-actions', children=[
                 run_btn,
                 dcc.Loading(
-                    type='dot', color='#38bdf8',
+                    type='dot', color='#2c2a29',
                     children=html.Div(id='pipeline-status', className='pipeline-status'),
                 ),
             ]),
@@ -280,49 +280,49 @@ _COLS = [
 ]
 
 _CELL = dict(
-    backgroundColor='transparent', color='#cbd5e1', fontSize='12.5px',
-    border='none', borderBottom='1px solid rgba(148,163,184,.08)',
+    backgroundColor='transparent', color='#22201e', fontSize='12.5px',
+    border='none', borderBottom='1px solid rgba(44,42,41,.08)',
     padding='12px 14px', textAlign='left',
-    fontFamily="'Inter', system-ui, sans-serif",
+    fontFamily="'DM Sans', system-ui, sans-serif",
 )
 
 _HDR = dict(
-    backgroundColor='rgba(10,18,31,.65)', color='#8fa0b7',
+    backgroundColor='rgba(227,219,212,.75)', color='#59534d',
     fontWeight='600', fontSize='11px', textTransform='uppercase',
     letterSpacing='.06em',
-    border='none', borderBottom='1px solid rgba(148,163,184,.15)',
+    border='none', borderBottom='1px solid rgba(44,42,41,.16)',
     padding='12px 14px',
-    fontFamily="'Inter', system-ui, sans-serif",
+    fontFamily="'DM Sans', system-ui, sans-serif",
 )
 
 _COND = [
     {'if': {'state': 'selected'},
-     'backgroundColor': 'rgba(56,189,248,.06)', 'border': 'none'},
+     'backgroundColor': 'rgba(44,42,41,.07)', 'border': 'none'},
     {'if': {'state': 'active'},
-     'backgroundColor': 'rgba(56,189,248,.04)', 'border': 'none'},
+     'backgroundColor': 'rgba(44,42,41,.04)', 'border': 'none'},
     # Action colours
     {'if': {'filter_query': '{action} = "downsize"', 'column_id': 'action'},
-     'color': '#35d49a'},
+     'color': '#109e6b', 'fontWeight': '600'},
     {'if': {'filter_query': '{action} = "upsize"', 'column_id': 'action'},
-     'color': '#f6b94b'},
+     'color': '#d97706', 'fontWeight': '600'},
     {'if': {'filter_query': '{action} = "hold"', 'column_id': 'action'},
-     'color': '#9b7cff'},
+     'color': '#5c554e', 'fontWeight': '600'},
     # Risk colours
     {'if': {'filter_query': '{risk_level} = "LOW"', 'column_id': 'risk_level'},
-     'color': '#35d49a'},
+     'color': '#109e6b', 'fontWeight': '600'},
     {'if': {'filter_query': '{risk_level} = "MEDIUM"', 'column_id': 'risk_level'},
-     'color': '#f6b94b'},
+     'color': '#d97706', 'fontWeight': '600'},
     {'if': {'filter_query': '{risk_level} = "HIGH"', 'column_id': 'risk_level'},
-     'color': '#ff647c'},
+     'color': '#c83e4d', 'fontWeight': '600'},
     # Deployment status colours
     {'if': {'filter_query': '{status} = "completed" || {status} = "dry_run"', 'column_id': 'status'},
-     'color': '#35d49a'},
+     'color': '#109e6b', 'fontWeight': '600'},
     {'if': {'filter_query': '{status} = "skipped"', 'column_id': 'status'},
-     'color': '#94a3b8'},
+     'color': '#857d75'},
     {'if': {'filter_query': '{status} = "pending" || {status} = "approved" || {status} = "executing"', 'column_id': 'status'},
-     'color': '#38bdf8'},
+     'color': '#2c2a29', 'fontWeight': '600'},
     {'if': {'filter_query': '{status} = "failed" || {status} = "rejected" || {status} = "rolled_back"', 'column_id': 'status'},
-     'color': '#ff647c'},
+     'color': '#c83e4d', 'fontWeight': '600'},
 ]
 
 
@@ -439,12 +439,12 @@ def decisions_page():
                     ]),
                 ]),
                 html.Div(id='d-reason', style={
-                    'fontSize': '13px', 'color': '#94a3b8',
+                    'fontSize': '13px', 'color': '#59534d',
                     'marginBottom': '12px',
                 }),
                 html.Div(id='d-explain', className='explanation-box'),
                 html.Div(id='d-meta', style={
-                    'fontSize': '11px', 'color': '#7c8ea6',
+                    'fontSize': '11px', 'color': '#857d75',
                     'marginTop': '12px',
                 }),
             ],

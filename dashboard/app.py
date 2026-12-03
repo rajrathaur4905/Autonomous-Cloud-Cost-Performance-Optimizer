@@ -46,7 +46,7 @@ except Exception:
 # ═══════════════════════════════════════════════════════════════════════════
 
 external_stylesheets = [
-    'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap',
+    'https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&display=swap',
     'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css',
 ]
 
@@ -64,34 +64,35 @@ server = app.server  # for production WSGI deployment
 # ── Chart defaults — matched to reference design ──────────────────────────
 
 _L = dict(
+    autosize=True,
     paper_bgcolor='rgba(0,0,0,0)',
     plot_bgcolor='rgba(0,0,0,0)',
     font=dict(
-        color='#94a3b8', size=11,
-        family="Inter, system-ui, -apple-system, sans-serif",
+        color='#59534d', size=11,
+        family="'DM Sans', system-ui, -apple-system, sans-serif",
     ),
     margin=dict(l=46, r=14, t=28, b=36),
-    xaxis=dict(gridcolor='rgba(148,163,184,.07)',
-               linecolor='rgba(148,163,184,.16)', zeroline=False,
-               tickfont=dict(color='#7c8ea6', size=11)),
-    yaxis=dict(gridcolor='rgba(148,163,184,.07)',
-               linecolor='rgba(148,163,184,.16)', zeroline=False,
-               tickfont=dict(color='#7c8ea6', size=11)),
-    hoverlabel=dict(bgcolor='#0c1524', bordercolor='rgba(56,189,248,.24)',
-                    font_color='#e7eef8', font_size=12,
-                    font_family='Inter, sans-serif'),
+    xaxis=dict(gridcolor='rgba(44,42,41,.08)',
+               linecolor='rgba(44,42,41,.18)', zeroline=False,
+               tickfont=dict(color='#857d75', size=11)),
+    yaxis=dict(gridcolor='rgba(44,42,41,.08)',
+               linecolor='rgba(44,42,41,.18)', zeroline=False,
+               tickfont=dict(color='#857d75', size=11)),
+    hoverlabel=dict(bgcolor='#faf8f5', bordercolor='rgba(44,42,41,.24)',
+                    font_color='#22201e', font_size=12,
+                    font_family='DM Sans, sans-serif'),
     legend=dict(font_size=11, bgcolor='rgba(0,0,0,0)',
-                font_color='#94a3b8'),
+                font_color='#59534d'),
 )
 
-# Colour palette matching the reference dashboard
+# Colour palette matched to the warm stone & charcoal editorial theme
 CYA, GRN, PUR, ORG, RED, BLU = (
-    '#38bdf8', '#35d49a', '#9b7cff', '#f6b94b', '#ff647c', '#4f7cff'
+    '#2c2a29', '#109e6b', '#5c554e', '#d97706', '#c83e4d', '#8a8178'
 )
 
 
 def _fig(**kw):
-    """Blank figure with the OptiCloud dark theme."""
+    """Blank figure with the OptiCloud warm editorial theme."""
     return go.Figure(layout={**_L, **kw})
 
 
@@ -100,7 +101,7 @@ def _empty_fig(msg='No data available'):
     fig = _fig()
     fig.add_annotation(
         text=msg, xref='paper', yref='paper', x=.5, y=.5,
-        showarrow=False, font=dict(color='#7c8ea6', size=14),
+        showarrow=False, font=dict(color='#857d75', size=14),
     )
     return fig
 
@@ -201,9 +202,9 @@ topbar = html.Div(className='topbar', children=[
             id='logout-btn',
             n_clicks=0,
             style={
-                'background': 'rgba(255, 100, 124, 0.12)',
-                'color': '#ff647c',
-                'border': '1px solid rgba(255, 100, 124, 0.3)',
+                'background': 'rgba(225, 29, 72, 0.08)',
+                'color': '#e11d48',
+                'border': '1px solid rgba(225, 29, 72, 0.25)',
                 'borderRadius': '10px',
                 'padding': '7px 14px',
                 'fontSize': '12px',
@@ -219,83 +220,259 @@ topbar = html.Div(className='topbar', children=[
 
 
 def _login_view():
-    """Enterprise RBAC Sign-In Gate rendered when no active session exists."""
-    input_style = {
-        'width': '100%',
-        'padding': '11px 14px',
-        'borderRadius': '10px',
-        'border': '1px solid rgba(148, 163, 184, 0.2)',
-        'background': 'rgba(15, 23, 42, 0.85)',
-        'color': '#e7eef8',
-        'fontSize': '14px',
-        'outline': 'none',
-        'boxSizing': 'border-box',
-        'marginTop': '6px',
-    }
+    """Split-screen Enterprise RBAC Sign-In Gate with 3D flipping role/auth portal."""
     return html.Div(
-        style={
-            'minHeight': '100vh',
-            'display': 'flex',
-            'alignItems': 'center',
-            'justifyContent': 'center',
-            'background': 'radial-gradient(circle at top, #0f1b33 0%, #070b13 70%)',
-            'padding': '24px',
-            'fontFamily': 'Inter, system-ui, -apple-system, sans-serif',
-        },
+        className='login-shell',
         children=[
+            # ── Left Side: Subtle OptiCloud Intro & Capabilities ──
             html.Div(
-                style={
-                    'width': '100%',
-                    'maxWidth': '410px',
-                    'background': 'rgba(12, 21, 36, 0.92)',
-                    'border': '1px solid rgba(56, 189, 248, 0.22)',
-                    'borderRadius': '18px',
-                    'padding': '32px',
-                    'boxShadow': '0 24px 60px rgba(0, 0, 0, 0.55)',
-                },
+                className='login-left',
                 children=[
                     html.Div(
-                        style={'display': 'flex', 'alignItems': 'center', 'gap': '12px', 'marginBottom': '22px'},
+                        className='login-brand-row',
                         children=[
                             html.Div(className='brand-mark', children=[html.I(className='fa-solid fa-bolt')]),
-                            html.Div([
-                                html.H2('OptiCloud.ai', style={'margin': 0, 'color': '#e7eef8', 'fontSize': '20px'}),
-                                html.Span('Enterprise FinOps Control Plane', style={'color': '#7c8ea6', 'fontSize': '12px'}),
-                            ]),
+                            html.Div(
+                                className='login-brand-text',
+                                children=[
+                                    html.Span('OptiCloud.ai', className='login-brand-name'),
+                                    html.Span('Autonomous FinOps', className='login-brand-tag'),
+                                ],
+                            ),
                         ],
                     ),
-                    html.Label('Username', style={'color': '#94a3b8', 'fontSize': '12px', 'fontWeight': '600'}),
-                    dcc.Input(id='login-user', type='text', placeholder='sre-admin or finops-viewer', style=input_style),
-                    html.Div(style={'height': '14px'}),
-                    html.Label('Password', style={'color': '#94a3b8', 'fontSize': '12px', 'fontWeight': '600'}),
-                    dcc.Input(id='login-pass', type='password', placeholder='Enter password', style=input_style),
-                    html.Div(id='login-error', style={'color': '#ff647c', 'fontSize': '12px', 'marginTop': '12px', 'minHeight': '18px'}),
-                    html.Button(
-                        [html.I(className='fa-solid fa-shield-halved'), ' Sign In'],
-                        id='login-btn',
-                        className='primary-btn',
-                        n_clicks=0,
-                        style={'width': '100%', 'justifyContent': 'center', 'marginTop': '8px'},
+                    html.Div(
+                        className='login-hero-block',
+                        children=[
+                            html.Div(
+                                className='login-eyebrow',
+                                children=[
+                                    html.Span(className='login-eyebrow-dot'),
+                                    'Multi-Agent Cloud Intelligence',
+                                ],
+                            ),
+                            html.H1(
+                                className='login-headline',
+                                children=[
+                                    'Autonomous Cloud ',
+                                    html.Br(),
+                                    html.Span('Cost & Performance.', className='login-headline-accent'),
+                                ],
+                            ),
+                            html.P(
+                                'Self-driving telemetry, predictive forecasting, and human-approved optimization.',
+                                className='login-subcopy',
+                            ),
+                            html.Div(
+                                className='login-cap-grid',
+                                children=[
+                                    html.Div(
+                                        className='login-cap-item',
+                                        children=[
+                                            html.Div(className='login-cap-icon', children=[html.I(className='fa-solid fa-wave-square')]),
+                                            html.Div([
+                                                html.Div('Live Telemetry', className='login-cap-title'),
+                                                html.Div('Real-time anomaly watch', className='login-cap-desc'),
+                                            ]),
+                                        ],
+                                    ),
+                                    html.Div(
+                                        className='login-cap-item',
+                                        children=[
+                                            html.Div(className='login-cap-icon purple', children=[html.I(className='fa-solid fa-wand-magic-sparkles')]),
+                                            html.Div([
+                                                html.Div('Prophet AI', className='login-cap-title'),
+                                                html.Div('Predictive load curves', className='login-cap-desc'),
+                                            ]),
+                                        ],
+                                    ),
+                                    html.Div(
+                                        className='login-cap-item',
+                                        children=[
+                                            html.Div(className='login-cap-icon green', children=[html.I(className='fa-solid fa-sliders')]),
+                                            html.Div([
+                                                html.Div('Auto-Optimize', className='login-cap-title'),
+                                                html.Div('Safe right-sizing plans', className='login-cap-desc'),
+                                            ]),
+                                        ],
+                                    ),
+                                    html.Div(
+                                        className='login-cap-item',
+                                        children=[
+                                            html.Div(className='login-cap-icon orange', children=[html.I(className='fa-solid fa-shield-halved')]),
+                                            html.Div([
+                                                html.Div('RBAC & Audit', className='login-cap-title'),
+                                                html.Div('Guarded dry-run gate', className='login-cap-desc'),
+                                            ]),
+                                        ],
+                                    ),
+                                ],
+                            ),
+                        ],
                     ),
                     html.Div(
-                        style={
-                            'marginTop': '20px',
-                            'paddingTop': '14px',
-                            'borderTop': '1px solid rgba(148, 163, 184, 0.12)',
-                            'fontSize': '11px',
-                            'color': '#7c8ea6',
-                            'lineHeight': '1.6',
-                        },
+                        className='login-left-footer',
                         children=[
-                            html.Strong('Demo Roles (configured via .env):', style={'color': '#94a3b8'}),
-                            html.Br(),
-                            '• SRE Admin: ', html.Code('sre-admin'), ' / ', html.Code('opticloud-sre-2026'),
-                            html.Br(),
-                            '• FinOps Viewer: ', html.Code('finops-viewer'), ' / ', html.Code('viewer-2026'),
+                            html.Span(className='login-live-dot'),
+                            '5-Agent Pipeline Ready · Zero-Trust Control Plane',
                         ],
                     ),
                 ],
-            )
+            ),
+
+            # ── Right Side: 3D Flipping Role & Sign-In Portal ──
+            html.Div(
+                className='login-right',
+                children=[
+                    html.Div(className='login-ambient-orb'),
+                    html.Div(
+                        className='flip-stage',
+                        children=[
+                            html.Div(
+                                id='login-flip-inner',
+                                className='flip-inner',
+                                children=[
+                                    # Front Face: Who Can Enter Here
+                                    html.Div(
+                                        className='flip-face flip-front',
+                                        children=[
+                                            html.Div([
+                                                html.Div('Identity & Access', className='portal-kicker'),
+                                                html.H2('Who can enter here', className='portal-title'),
+                                                html.P('Select your workspace clearance to continue.', className='portal-subtitle'),
+                                            ]),
+                                            html.Div(
+                                                className='role-list',
+                                                children=[
+                                                    html.Div(
+                                                        className='role-item',
+                                                        children=[
+                                                            html.Div(
+                                                                className='role-badge-icon admin',
+                                                                children=[html.I(className='fa-solid fa-user-shield')],
+                                                            ),
+                                                            html.Div([
+                                                                html.Div(
+                                                                    className='role-name-row',
+                                                                    children=[
+                                                                        html.Span('SRE Admin', className='role-name'),
+                                                                        html.Span('Full Access', className='role-pill'),
+                                                                    ],
+                                                                ),
+                                                                html.Div(
+                                                                    'Trigger pipelines, approve recommendations, and execute deployments.',
+                                                                    className='role-desc',
+                                                                ),
+                                                            ]),
+                                                        ],
+                                                    ),
+                                                    html.Div(
+                                                        className='role-item',
+                                                        children=[
+                                                            html.Div(
+                                                                className='role-badge-icon viewer',
+                                                                children=[html.I(className='fa-solid fa-chart-pie')],
+                                                            ),
+                                                            html.Div([
+                                                                html.Div(
+                                                                    className='role-name-row',
+                                                                    children=[
+                                                                        html.Span('FinOps Viewer', className='role-name'),
+                                                                        html.Span('Read-Only', className='role-pill readonly'),
+                                                                    ],
+                                                                ),
+                                                                html.Div(
+                                                                    'Inspect live metrics, AI forecasts, decisions, and audit trails.',
+                                                                    className='role-desc',
+                                                                ),
+                                                            ]),
+                                                        ],
+                                                    ),
+                                                ],
+                                            ),
+                                            html.Button(
+                                                ['Enter OptiCloud ', html.I(className='fa-solid fa-arrow-right')],
+                                                id='flip-to-login-btn',
+                                                className='portal-cta-btn',
+                                                n_clicks=0,
+                                            ),
+                                        ],
+                                    ),
+
+                                    # Back Face: Credentials Form
+                                    html.Div(
+                                        className='flip-face flip-back',
+                                        children=[
+                                            html.Div([
+                                                html.Div(
+                                                    className='flip-back-top',
+                                                    children=[
+                                                        html.Button(
+                                                            [html.I(className='fa-solid fa-arrow-left'), ' Roles'],
+                                                            id='flip-to-roles-btn',
+                                                            className='flip-back-link',
+                                                            n_clicks=0,
+                                                        ),
+                                                        html.Span('RBAC Gate', className='portal-kicker', style={'marginBottom': 0}),
+                                                    ],
+                                                ),
+                                                html.H2('Sign in to OptiCloud', className='portal-title'),
+                                                html.P('Enter your operator credentials.', className='portal-subtitle'),
+                                                html.Div(
+                                                    className='login-field-group',
+                                                    children=[
+                                                        html.Div([
+                                                            html.Label('Username', className='login-field-label'),
+                                                            dcc.Input(
+                                                                id='login-user',
+                                                                type='text',
+                                                                placeholder='sre-admin or finops-viewer',
+                                                                className='login-input',
+                                                            ),
+                                                        ]),
+                                                        html.Div([
+                                                            html.Label('Password', className='login-field-label'),
+                                                            dcc.Input(
+                                                                id='login-pass',
+                                                                type='password',
+                                                                placeholder='Enter password',
+                                                                className='login-input',
+                                                            ),
+                                                        ]),
+                                                    ],
+                                                ),
+                                                html.Div(id='login-error', className='login-error-msg'),
+                                            ]),
+                                            html.Div([
+                                                html.Button(
+                                                    [html.I(className='fa-solid fa-shield-halved'), 'Login'],
+                                                    id='login-btn',
+                                                    className='portal-cta-btn',
+                                                    n_clicks=0,
+                                                ),
+                                                html.Div(
+                                                    className='login-demo-strip',
+                                                    style={'marginTop': '14px'},
+                                                    children=[
+                                                        html.Span('Demo:'),
+                                                        html.Code('sre-admin'),
+                                                        html.Span('/'),
+                                                        html.Code('opticloud-sre-2026'),
+                                                        html.Span('·'),
+                                                        html.Code('finops-viewer'),
+                                                        html.Span('/'),
+                                                        html.Code('viewer-2026'),
+                                                    ],
+                                                ),
+                                            ]),
+                                        ],
+                                    ),
+                                ],
+                            ),
+                        ],
+                    ),
+                ],
+            ),
         ],
     )
 
@@ -332,6 +509,23 @@ def render_auth_root(session):
             html.Div(id='page'),
         ]),
     ])
+
+
+app.clientside_callback(
+    """
+    function(toLogin, toRoles) {
+        if (!toLogin && !toRoles) {
+            return window.dash_clientside.no_update;
+        }
+        const triggered = window.dash_clientside.callback_context.triggered_id;
+        return triggered === 'flip-to-login-btn' ? 'flip-inner is-flipped' : 'flip-inner';
+    }
+    """,
+    Output('login-flip-inner', 'className'),
+    Input('flip-to-login-btn', 'n_clicks'),
+    Input('flip-to-roles-btn', 'n_clicks'),
+    prevent_initial_call=True,
+)
 
 
 @app.callback(
@@ -609,17 +803,17 @@ def update_overview(_, _trigger):
             values=vals,
             labels=['Downsize', 'Upsize', 'Hold'],
             marker=dict(colors=[GRN, ORG, PUR],
-                        line=dict(color='rgba(7,11,19,.8)', width=2)),
+                        line=dict(color='rgba(250,248,245,.92)', width=2)),
             hole=.65, textinfo='label+value',
-            textfont=dict(size=11, color='#94a3b8',
-                          family='Inter, sans-serif'),
+            textfont=dict(size=11, color='#59534d',
+                          family='DM Sans, sans-serif'),
             hovertemplate='%{label}: %{value}<extra></extra>',
         ))
         donut.update_layout(**_L, showlegend=False)
         donut.add_annotation(
             text=f'<b>{total}</b>', x=.5, y=.5,
-            font=dict(size=22, color='#e7eef8',
-                      family='Inter, sans-serif'),
+            font=dict(size=22, color='#22201e',
+                      family='DM Sans, sans-serif'),
             showarrow=False,
         )
     else:
@@ -629,7 +823,7 @@ def update_overview(_, _trigger):
     ddf = db.decisions(5)
     if ddf.empty:
         tbl = html.Div(className='empty-state', children=[
-            html.P('No decisions yet', style={'color': '#7c8ea6'}),
+            html.P('No decisions yet', style={'color': '#857d75'}),
         ])
     else:
         hdr = html.Thead(html.Tr([
@@ -644,7 +838,7 @@ def update_overview(_, _trigger):
                 html.Td(r['timestamp'].strftime('%b %d, %H:%M')),
                 html.Td(ac, style={'color': clr, 'fontWeight': '600'}),
                 html.Td(r.get('current_size', '—') or '—'),
-                html.Td('→', style={'color': '#7c8ea6', 'textAlign': 'center'}),
+                html.Td('→', style={'color': '#857d75', 'textAlign': 'center'}),
                 html.Td(r.get('recommended_size', '—') or '—'),
                 html.Td(f'₹{sv:,.0f}' if sv else '—',
                         style={'color': GRN} if sv else {}),
@@ -789,15 +983,15 @@ def update_forecast(metric):
                     x=fc['ds'], y=fc['yhat_lower'] * scale,
                     name='95% Confidence',
                     mode='lines', line=dict(width=0),
-                    fill='tonexty', fillcolor='rgba(56,189,248,.10)',
+                    fill='tonexty', fillcolor='rgba(44,42,41,.09)',
                     hoverinfo='skip',
                 ))
 
                 # Actual history
                 fig.add_trace(go.Scatter(
                     x=hist['ds'], y=hist['y'] * scale, name='Actual',
-                    mode='lines', line=dict(color='#94a3b8', width=1.2),
-                    opacity=.65, hovertemplate='%{y:.1f}<extra></extra>',
+                    mode='lines', line=dict(color='#857d75', width=1.4),
+                    opacity=.75, hovertemplate='%{y:.1f}<extra></extra>',
                 ))
 
                 # Prophet forecast line
