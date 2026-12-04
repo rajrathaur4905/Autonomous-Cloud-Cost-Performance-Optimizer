@@ -7,7 +7,8 @@
 [![Prophet](https://img.shields.io/badge/Prophet-Time--Series-1877F2?logo=meta&logoColor=white)](https://facebook.github.io/prophet/)
 [![Gemini](https://img.shields.io/badge/Google%20Gemini-Explainability-4285F4?logo=googlegemini&logoColor=white)](https://ai.google.dev/)
 [![Dash](https://img.shields.io/badge/Plotly%20Dash-Dashboard-008DE4?logo=plotly&logoColor=white)](https://dash.plotly.com/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Docker](https://img.shields.io/badge/Docker-Gunicorn-2496ED?logo=docker&logoColor=white)](Dockerfile)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#license)
 
 ---
 
@@ -49,13 +50,15 @@ Cloud cost optimization remains one of the most challenging problems in modern i
 
 | Feature                        | Description                                                                                                       |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
-| 🔍 **Hybrid Monitoring**       | Collects CPU, memory, disk I/O, and network metrics from Azure Monitor or reads local `metrics.db` offline        |
+| 🔍 **Hybrid Monitoring**       | Collects CPU, memory, disk I/O, and network metrics from Azure Monitor (`Z` UTC timespan) or reads local `metrics.db` offline |
 | 📈 **Time-Series Forecasting** | Uses Facebook Prophet to predict metric trends, detect anomalies, and flag predicted threshold breaches           |
-| ⚙️ **Rule-Based Optimization** | Evaluates `upsize` / `downsize` / `hold` decisions across Azure B-series tiers with risk scoring and cost savings |
-| 🔄 **Explicit State Machines** | Centralizes validated transitions (`DeploymentStateMachine`, `VMTierStateMachine`, `CooldownState`, etc.)        |
-| 🚀 **Safe Deployment & Rollback** | Executes VM resizing via Azure Compute SDK with pre-flight checks, retries, dry-run mode, and rollback support |
+| ⚙️ **Rule-Based Optimization** | Evaluates `upsize` / `downsize` / `hold` decisions across Azure B-series tiers with cooldowns, memory headroom guard, risk scoring, and INR cost savings |
+| 🔄 **Explicit State Machines** | Centralizes validated transitions (`DeploymentStateMachine`, `VMTierStateMachine`, `CooldownState`, `VALIDATING`) |
+| 🚀 **Safe Deployment & Rollback** | Executes VM resizing via Azure Compute SDK with pre-flight guards (30m expiration, UTC blackout window, `HIGH`-risk approval routing), retries, post-change validation, dry-run mode, and auto-rollback |
+| 🔐 **RBAC & Audit Trail**      | Enforces role-based login (`SRE Admin` / `FinOps Viewer`) with signed Flask sessions, CLI live token guard (`OPTICLOUD_ADMIN_TOKEN`), and append-only `data/audit.jsonl` provenance |
 | 💬 **Gemini Explanations**     | Generates FinOps audit narratives via Google Gemini (SDK or REST API with model fallback) or offline templates    |
-| 📊 **Plotly Dash Dashboard**   | Multi-page dark glassmorphism web UI (`/overview`, `/metrics`, `/forecasts`, `/decisions`) with live pipeline run  |
+| 📊 **Plotly Dash Dashboard**   | Multi-page warm editorial web UI (`/overview`, `/metrics`, `/forecasts`, `/decisions`, `/explanations`) with 3D flip login portal and live pipeline run |
+| 🐳 **Container Ready**         | Hardened non-root `Dockerfile` (`appuser`, Gunicorn WSGI, `HEALTHCHECK`, auto-seeding) and `.dockerignore`        |
 | 🧪 **Synthetic Data Generator**| Produces realistic VM metric data with daily cycles, weekend patterns, and random spikes for offline testing      |
 
 ---
@@ -136,17 +139,26 @@ Uses **Facebook Prophet** to forecast metric curves, detect anomalies outside th
 
 Evaluates scaling actions (`ScalingAction`: `upsize`, `downsize`, `hold`) over `VMTierStateMachine` (`Standard_B1s` → `Standard_B1ms` → `Standard_B2s` → `Standard_B2ms` → `Standard_B4ms`):
 - **Cooldown guard (`CooldownState`):** 60-minute latch ignoring `rejected`, `failed`, and `skipped` entries and scoped per `dry_run` mode
+- **Multi-metric memory safety guard (`_check_memory_safety`):** Blocks CPU-driven downsizes if recent used RAM exceeds `80%` (`MEMORY_HEADROOM_RATIO`) of the target SKU's memory
 - **Risk assessment (`RiskLevel`):** `LOW`, `MEDIUM`, or `HIGH` based on forecast uncertainty band width
 - **Savings estimator:** Monthly INR (₹) cost delta from `VM_SIZE_CATALOG`
+- **Structured auditing:** Emits decision provenance records to `data/audit.jsonl` via `AuditLogger`
 
 ### Agent 4 — Deploy Agent (`Agents/agent_deploy.py`)
 
 Executes or dry-runs decisions using `DeploymentStateMachine` and synchronizes `optimization_decisions.status` in SQLite:
 - `hold` actions transition `pending -> skipped` (recorded neutrally, not as failures)
-- Pre-flight validation failures transition `pending -> rejected`
-- Valid resizes transition `pending -> approved -> executing -> dry_run | completed | failed` (with `MAX_RETRIES = 3` retry backoff for live Azure Compute SDK calls)
+- Pre-flight validation guards reject stale decisions (`> 30 min`), enforce the UTC maintenance blackout window (`02:00–05:00 UTC`), route `HIGH`-risk actions through `awaiting_approval` (auto-approved only in dry-run), and log `rejected`/`expired` outcomes
+- Valid resizes transition `pending -> approved -> executing -> validating -> dry_run | completed | failed | rolled_back` (with `MAX_RETRIES = 3` retry backoff for live Azure Compute SDK calls)
+- **Post-change health validation & auto-rollback:** Verifies target VM size, `provisioning_state == "Succeeded"`, and `PowerState/running` after resize, automatically reverting to `previous_size` on failure
 - `rollback_deployment(deployment_id)` transitions `completed | dry_run | failed -> rolled_back` using `previous_size`
 - `DeployAgent.get_effective_vm_size()` recovers the active VM tier across pipeline runs
+
+### Security, RBAC & Audit Layer (`Agents/auth_guard.py`, `Agents/audit_logger.py`)
+
+- **Dashboard RBAC (`UserRole`):** `admin` (`SRE Admin`, full access) and `viewer` (`FinOps Viewer`, read-only) verified via constant-time `hmac.compare_digest()` and backed by signed server-side Flask sessions
+- **CLI / Live Execution Guard (`verify_live_execution_auth`):** Blocks `dry_run=False` / `--no-dry-run` unless `OPTICLOUD_ADMIN_TOKEN` is configured and matched
+- **Append-Only Audit Trail (`AuditLogger`):** Writes UUID-tagged UTC JSONL records (`security`, `decision`, `approval`, `deployment`) with actor identity (`Dashboard:<user>` or `CLI:<os_user>`) to `data/audit.jsonl`
 
 ### Agent 5 — Explain Agent (`Agents/agent_explain.py`)
 
@@ -161,13 +173,15 @@ Assembles decision, forecast, and deployment context and selects `LLMTransportMo
 ```
 Autonomous-Cloud-Cost-Performance-Optimizer/
 │
-├── Agents/                         # Core agents & state machines
+├── Agents/                         # Core agents, security & state machines
 │   ├── __init__.py
 │   ├── state_machines.py           # Centralized enums & validated state machines
+│   ├── auth_guard.py               # RBAC credentials, live token guard & actor resolver
+│   ├── audit_logger.py             # Append-only JSONL audit trail (data/audit.jsonl)
 │   ├── agent_monitor.py            # Agent 1 — Azure Monitor & LocalMonitor
 │   ├── agent_forecast.py           # Agent 2 — Prophet forecasting & anomaly detection
-│   ├── agent_optimize.py           # Agent 3 — Optimization engine & cooldown latch
-│   ├── agent_deploy.py             # Agent 4 — Execution, retries, dry-run & rollback
+│   ├── agent_optimize.py           # Agent 3 — Optimization engine, cooldown & memory guard
+│   ├── agent_deploy.py             # Agent 4 — Execution, validation, dry-run & auto-rollback
 │   └── agent_explain.py            # Agent 5 — Google Gemini audit explanations
 │
 ├── config/
@@ -175,22 +189,25 @@ Autonomous-Cloud-Cost-Performance-Optimizer/
 │   └── app.py                      # 5-agent pipeline orchestrator (run_pipeline)
 │
 ├── dashboard/                      # Plotly Dash web application
-│   ├── app.py                      # Dash server, routing & callbacks (port 8050)
-│   ├── pages.py                    # Overview, Metrics, Forecasts & Decisions layouts
-│   ├── db.py                       # SQLite query & KPI aggregation helpers
-│   ├── assets/                     # Glassmorphism CSS theme & SVG logo
+│   ├── app.py                      # Dash/Flask server, signed sessions, routing & callbacks
+│   ├── pages.py                    # Overview, Metrics, Forecasts, Decisions & Explanations layouts
+│   ├── db.py                       # Read-only SQLite query & KPI aggregation helpers
+│   ├── assets/                     # Warm editorial glassmorphism CSS & SVG logo
 │   └── README.md                   # Dashboard documentation
 │
 ├── data/
-│   ├── generate_synthetic_data.py  # Synthetic metric generator
-│   ├── metrics.db                  # SQLite database (auto-generated)
-│   └── forecast_*.png              # Saved forecast plots
+│   ├── generate_synthetic_data.py  # Synthetic metric generator (tracked in Git)
+│   ├── metrics.db                  # SQLite database (auto-generated, gitignored)
+│   ├── audit.jsonl                 # Append-only audit log (auto-generated, gitignored)
+│   └── forecast_*.png              # Saved forecast plots (gitignored)
 │
 ├── tests/
-│   └── test_state_machines.py      # Unit & integration tests for state machines
+│   └── test_state_machines.py      # 26 unit & integration tests (RBAC, safety, state machines)
 │
 ├── app.py                          # CLI end-to-end pipeline walkthrough
 ├── demo_presentation.py            # Presentation demo script
+├── Dockerfile                      # Non-root production container (Gunicorn + healthcheck)
+├── .dockerignore
 ├── .env                            # Environment variables (not committed)
 ├── .gitignore
 ├── requirements.txt
@@ -256,6 +273,17 @@ GEMINI_API_KEY=your-gemini-api-key-here
 
 # Gemini Model (default: gemini-flash-lite-latest)
 LLM_MODEL=gemini-flash-lite-latest
+
+# Live Execution Guard & Dashboard RBAC (optional — defaults provided for local dev)
+OPTICLOUD_ADMIN_TOKEN=your-live-execution-token
+OPTICLOUD_ADMIN_USER=sre-admin
+OPTICLOUD_ADMIN_PASS=your-strong-admin-password
+OPTICLOUD_VIEWER_USER=finops-viewer
+OPTICLOUD_VIEWER_PASS=your-strong-viewer-password
+FLASK_SECRET_KEY=your-random-secret-key
+# OPTICLOUD_SHOW_DEMO_CREDS=false
+# OPTICLOUD_SECURE_COOKIES=false
+# DASH_DEBUG=false
 ```
 
 > ⚠️ **Important**: `.env` is ignored by `.gitignore` and must never be committed with real credentials.
@@ -308,7 +336,20 @@ Launch the interactive **Plotly Dash** web UI:
 python dashboard/app.py
 ```
 
-Then open **http://localhost:8050** in your browser. See [`dashboard/README.md`](dashboard/README.md) for full details on pages, callbacks, and UI state indicators.
+Then open **http://localhost:8050** in your browser. See [`dashboard/README.md`](dashboard/README.md) for full details on RBAC login, pages, callbacks, and UI state indicators.
+
+### 4. Run with Docker (Production WSGI Container)
+
+```bash
+docker build -t opticloud-ai .
+docker run --rm -p 8000:8000 \
+  -e OPTICLOUD_ADMIN_PASS=your-strong-admin-password \
+  -e OPTICLOUD_VIEWER_PASS=your-strong-viewer-password \
+  -e FLASK_SECRET_KEY=your-random-secret-key \
+  opticloud-ai
+```
+
+Then open **http://localhost:8000** (the container runs as non-root `appuser`, auto-seeds `data/metrics.db` on startup if missing, and serves `dashboard/app.py:server` via Gunicorn).
 
 ---
 
@@ -348,7 +389,8 @@ python -m unittest discover -s tests -v
 | **ML / Forecasting** | Facebook Prophet (`prophet`), `pandas`, `numpy`, `matplotlib`  |
 | **LLM**              | Google Gemini (`gemini-flash-lite-latest` via REST / `google-genai`) |
 | **Database**         | SQLite (`data/metrics.db`)                                     |
-| **Dashboard**        | Plotly Dash (`dash`, `plotly`, `Flask`)                        |
+| **Dashboard**        | Plotly Dash (`dash`, `plotly`, `Flask`, `gunicorn`)            |
+| **Container**        | Docker (`python:3.10-slim`, non-root `appuser`, `HEALTHCHECK`) |
 | **Config**           | `python-dotenv`                                                |
 
 ---
@@ -365,4 +407,4 @@ python -m unittest discover -s tests -v
 
 ## License
 
-This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
+This project is licensed under the **MIT License**.
