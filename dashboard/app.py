@@ -8,6 +8,7 @@ Deps:  pip install dash pandas
 """
 
 import logging
+import secrets
 import sys
 import os
 
@@ -19,6 +20,7 @@ for _p in (_DASH_DIR, _ROOT_DIR):
 
 import dash
 from dash import html, dcc, Input, Output, State
+from flask import has_request_context, session as flask_session
 import plotly.graph_objects as go
 import pandas as pd
 
@@ -59,6 +61,29 @@ app = dash.Dash(
 )
 
 server = app.server  # for production WSGI deployment
+server.secret_key = os.getenv("FLASK_SECRET_KEY") or secrets.token_hex(32)
+server.config["SESSION_COOKIE_HTTPONLY"] = True
+server.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+if os.getenv("OPTICLOUD_SECURE_COOKIES", "").lower() == "true":
+    server.config["SESSION_COOKIE_SECURE"] = True
+
+
+def _resolve_authenticated_user(client_session: dict | None) -> dict | None:
+    """Return the verified user dict.
+
+    Inside an HTTP request context, read from the server-signed Flask session
+    cookie so client-side ``sessionStorage`` tampering cannot escalate roles.
+    Outside a request context (direct unit-test calls), fall back to
+    ``client_session``.
+    """
+    if has_request_context():
+        user = flask_session.get("user")
+        return user if isinstance(user, dict) and user.get("username") else None
+    return (
+        client_session
+        if isinstance(client_session, dict) and client_session.get("username")
+        else None
+    )
 
 
 # ── Chart defaults — matched to reference design ──────────────────────────
@@ -431,7 +456,7 @@ def _login_view():
                                                             dcc.Input(
                                                                 id='login-user',
                                                                 type='text',
-                                                                placeholder='sre-admin or finops-viewer',
+                                                                placeholder='Enter username',
                                                                 className='login-input',
                                                             ),
                                                         ]),
@@ -455,19 +480,25 @@ def _login_view():
                                                     className='portal-cta-btn',
                                                     n_clicks=0,
                                                 ),
-                                                html.Div(
-                                                    className='login-demo-strip',
-                                                    style={'marginTop': '14px'},
-                                                    children=[
-                                                        html.Span('Demo:'),
-                                                        html.Code('sre-admin'),
-                                                        html.Span('/'),
-                                                        html.Code('opticloud-sre-2026'),
-                                                        html.Span('·'),
-                                                        html.Code('finops-viewer'),
-                                                        html.Span('/'),
-                                                        html.Code('viewer-2026'),
-                                                    ],
+                                                *(
+                                                    [
+                                                        html.Div(
+                                                            className='login-demo-strip',
+                                                            style={'marginTop': '14px'},
+                                                            children=[
+                                                                html.Span('Demo:'),
+                                                                html.Code('sre-admin'),
+                                                                html.Span('/'),
+                                                                html.Code('opticloud-sre-2026'),
+                                                                html.Span('·'),
+                                                                html.Code('finops-viewer'),
+                                                                html.Span('/'),
+                                                                html.Code('viewer-2026'),
+                                                            ],
+                                                        )
+                                                    ]
+                                                    if os.getenv("OPTICLOUD_SHOW_DEMO_CREDS", "false").lower() == "true"
+                                                    else []
                                                 ),
                                             ]),
                                         ],
@@ -505,7 +536,8 @@ app.layout = html.Div([
     Input('auth-session', 'data'),
 )
 def render_auth_root(session):
-    if not session or not session.get('username'):
+    user = _resolve_authenticated_user(session)
+    if not user:
         return _login_view()
     return html.Div([
         sidebar,
@@ -557,6 +589,8 @@ def handle_login(n_clicks, n_submit, username, password):
         )
         return dash.no_update, 'Invalid username or password.'
 
+    if has_request_context():
+        flask_session["user"] = user
     AuditLogger().log_event(
         event_type='security',
         actor=f'Dashboard:{user["username"]}',
@@ -577,10 +611,13 @@ def handle_login(n_clicks, n_submit, username, password):
 def handle_logout(n_clicks, session):
     if not n_clicks:
         return dash.no_update
-    if session and session.get('username'):
+    user = _resolve_authenticated_user(session)
+    if has_request_context():
+        flask_session.pop("user", None)
+    if user and user.get('username'):
         AuditLogger().log_event(
             event_type='security',
-            actor=f'Dashboard:{session["username"]}',
+            actor=f'Dashboard:{user["username"]}',
             action='logout',
             approval_status='signed_out',
             dry_run=True,
@@ -594,9 +631,10 @@ def handle_logout(n_clicks, session):
     Input('auth-session', 'data'),
 )
 def update_user_badge(session):
-    if not session:
+    user = _resolve_authenticated_user(session)
+    if not user:
         return 'Guest'
-    return f'{session.get("username")} · {session.get("label", session.get("role"))}'
+    return f'{user.get("username")} · {user.get("label", user.get("role"))}'
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -630,7 +668,8 @@ _TITLES = {
     Input('auth-session', 'data'),
 )
 def route(path, session):
-    can_exec = bool(session and session.get('role') == UserRole.ADMIN.value)
+    user = _resolve_authenticated_user(session)
+    can_exec = bool(user and user.get('role') == UserRole.ADMIN.value)
     if path in ('/', '/overview') or path not in _PAGES:
         page_el = pages.overview(can_execute=can_exec)
     else:
@@ -691,8 +730,9 @@ def trigger_pipeline(n_clicks, current, session):
     if not n_clicks:
         return '', current or 0, PipelineStage.IDLE.value
 
-    if not session or session.get('role') != UserRole.ADMIN.value:
-        actor = f'Dashboard:{(session or {}).get("username", "anonymous")}'
+    user = _resolve_authenticated_user(session)
+    if not user or user.get('role') != UserRole.ADMIN.value:
+        actor = f'Dashboard:{(user or {}).get("username", "anonymous")}'
         AuditLogger().log_event(
             event_type='security',
             actor=actor,
@@ -717,7 +757,7 @@ def trigger_pipeline(n_clicks, current, session):
             dry_run=True,
             current_vm_size=None,
             db_path=db._DB,
-            actor=f'Dashboard:{session["username"]}',
+            actor=f'Dashboard:{user["username"]}',
         )
         if not res.get('ok'):
             return html.Span(
@@ -734,10 +774,10 @@ def trigger_pipeline(n_clicks, current, session):
             f'{action} · Deploy: {dep_status} · Explanation saved',
         ], className='status-pill ok')
         return pill, (current or 0) + 1, PipelineStage.SUCCEEDED.value
-    except Exception as exc:
+    except Exception:
         logger.exception("Dashboard pipeline trigger failed")
         return html.Span(
-            f'Pipeline error: {exc}',
+            'Pipeline failed due to an internal error. Check server logs.',
             className='status-pill err',
         ), current or 0, PipelineStage.ERROR.value
 
@@ -1311,4 +1351,7 @@ def update_explanations(action_filter, mode_filter, _, _trigger):
 # ═══════════════════════════════════════════════════════════════════════════
 
 if __name__ == '__main__':
-    app.run(debug=True, port=8050)
+    app.run(
+        debug=os.getenv("DASH_DEBUG", "false").lower() == "true",
+        port=int(os.getenv("PORT", "8050")),
+    )

@@ -783,6 +783,30 @@ class TestAgentStateMachines(unittest.TestCase):
         self.assertEqual(trig, 0)
         self.assertIn("Access Denied", str(pill.children))
 
+    def test_dashboard_flask_session_blocks_forged_client_store_and_hides_demo_creds(self):
+        """HTTP requests must trust signed Flask session over client Store and hide demo creds by default."""
+        import dashboard.app as dash_app
+
+        # 1. Forged client Store payload cannot bypass server-side Flask session
+        with dash_app.server.test_request_context("/"):
+            pill, trig, stage = dash_app.trigger_pipeline(
+                1, 0, {"username": "forged", "role": "admin"}
+            )
+            self.assertEqual(stage, PipelineStage.ERROR.value)
+            self.assertEqual(trig, 0)
+            self.assertIn("Access Denied", str(pill.children))
+
+            page_el, _, _ = dash_app.route(
+                "/overview", {"username": "forged", "role": "admin"}
+            )
+            self.assertIn("Admin Only (Read-Only)", str(page_el))
+
+        # 2. Demo credentials strip is hidden unless OPTICLOUD_SHOW_DEMO_CREDS=true
+        with patch.dict(os.environ, {"OPTICLOUD_SHOW_DEMO_CREDS": "false"}, clear=False):
+            self.assertNotIn("opticloud-sre-2026", str(dash_app._login_view()))
+        with patch.dict(os.environ, {"OPTICLOUD_SHOW_DEMO_CREDS": "true"}, clear=False):
+            self.assertIn("opticloud-sre-2026", str(dash_app._login_view()))
+
     def test_azure_monitor_timespan_uses_utc_zulu_format(self):
         """_fetch_metric must format timespan with 'Z' (no '+00:00') for Azure REST query safety."""
         from Agents.agent_monitor import MonitorAgent

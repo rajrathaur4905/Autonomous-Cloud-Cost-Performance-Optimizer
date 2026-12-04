@@ -17,7 +17,9 @@ venv/
 Thumbs.db
 .DS_Store
 
-# Data files (too large for git, and may contain sensitive metrics)
+# Data files (too large for git, and may contain sensitive metrics/audit logs)
 *.db
 *.sqlite3
-data/
+*.jsonl
+data/*
+!data/generate_synthetic_data.py
