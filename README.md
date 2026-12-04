@@ -292,11 +292,31 @@ FLASK_SECRET_KEY=your-random-secret-key
 
 ## Usage
 
-### 1. Generate Synthetic Data (Offline Quick Start)
+### 1. Populate VM Metrics (`data/metrics.db`)
+
+Choose **one** of the two paths below depending on whether you are running offline or against a live Azure VM (avoid running both on the same `data/metrics.db` if you want pure real Azure telemetry without synthetic rows):
+
+#### Option A — Synthetic Data (Offline Quick Start)
 
 ```bash
 python data/generate_synthetic_data.py --days 5 --replace --summary
 ```
+
+#### Option B — Live Azure Telemetry (When Azure `.env` Is Configured)
+
+Test Azure Monitor connectivity and pull the last 60 minutes (`PT5M` buckets):
+
+```bash
+python Agents/agent_monitor.py --lookback 60 --interval PT5M --summary
+```
+
+Or backfill multi-day Azure history so Prophet has enough data for daily/weekly seasonality (e.g. `1440` min = 24 hours, `7200` min = 5 days):
+
+```bash
+python Agents/agent_monitor.py --lookback 7200 --interval PT5M --summary
+```
+
+> 💡 **Note:** `python config/app.py` automatically calls `MonitorAgent.collect_metrics()` for the last **60 minutes** when Azure is configured, whereas `app.py` and `dashboard/app.py` read existing rows from `data/metrics.db`. Running `Agents/agent_monitor.py` first ensures sufficient real Azure history for `ForecastAgent` and the dashboard.
 
 ### 2. Run the Full 5-Agent Pipeline
 
