@@ -316,7 +316,8 @@ class TestAgentStateMachines(unittest.TestCase):
 
     def test_end_to_end_pipeline_and_effective_vm_size_persistence(self):
         self._seed_metrics(cpu_value=8.0, points=36)
-        res1 = run_pipeline(dry_run=True, db_path=self.db_path)
+        with patch("config.app.is_azure_configured", return_value=False):
+            res1 = run_pipeline(dry_run=True, db_path=self.db_path)
         self.assertTrue(res1["ok"])
         self.assertEqual(res1["data_source_mode"], DataSourceMode.LOCAL_SQLITE.value)
         self.assertIn(res1["deployment"]["status"], {DeploymentStatus.DRY_RUN.value, DeploymentStatus.SKIPPED.value, DeploymentStatus.REJECTED.value})
@@ -781,6 +782,34 @@ class TestAgentStateMachines(unittest.TestCase):
         self.assertEqual(stage, PipelineStage.ERROR.value)
         self.assertEqual(trig, 0)
         self.assertIn("Access Denied", str(pill.children))
+
+    def test_azure_monitor_timespan_uses_utc_zulu_format(self):
+        """_fetch_metric must format timespan with 'Z' (no '+00:00') for Azure REST query safety."""
+        from Agents.agent_monitor import MonitorAgent
+
+        with patch("Agents.agent_monitor.MonitorManagementClient") as mock_client_cls, \
+             patch("Agents.agent_monitor.build_azure_credential", return_value=(MagicMock(), AuthMode.SERVICE_PRINCIPAL)):
+            mock_resp = MagicMock()
+            mock_resp.value = []
+            mock_client = mock_client_cls.return_value
+            mock_client.metrics.list.return_value = mock_resp
+
+            agent = MonitorAgent(
+                subscription_id="11111111-2222-3333-4444-555555555555",
+                resource_id="/subscriptions/1111/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm",
+                db_path=self.db_path,
+            )
+            start = datetime(2026, 12, 4, 8, 44, 24, 865333, tzinfo=timezone.utc)
+            end = datetime(2026, 12, 4, 9, 44, 24, 865333, tzinfo=timezone.utc)
+            agent._fetch_metric("Percentage CPU", start, end)
+
+            kwargs = mock_client.metrics.list.call_args.kwargs
+            self.assertEqual(
+                kwargs["timespan"],
+                "2026-12-04T08:44:24Z/2026-12-04T09:44:24Z",
+            )
+            self.assertNotIn("+", kwargs["timespan"])
+            self.assertNotIn(" ", kwargs["timespan"])
 
 
 if __name__ == "__main__":

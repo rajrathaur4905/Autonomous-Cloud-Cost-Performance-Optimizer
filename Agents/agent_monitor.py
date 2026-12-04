@@ -296,7 +296,20 @@ class MonitorAgent:
         """
         results: list[dict[str, Any]] = []
 
-        timespan = f"{start_time.isoformat()}/{end_time.isoformat()}"
+        start_utc = (
+            start_time.astimezone(timezone.utc)
+            if start_time.tzinfo
+            else start_time.replace(tzinfo=timezone.utc)
+        )
+        end_utc = (
+            end_time.astimezone(timezone.utc)
+            if end_time.tzinfo
+            else end_time.replace(tzinfo=timezone.utc)
+        )
+        timespan = (
+            f"{start_utc.strftime('%Y-%m-%dT%H:%M:%SZ')}/"
+            f"{end_utc.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+        )
 
         response = self._client.metrics.list(
             resource_uri=self.resource_id,
