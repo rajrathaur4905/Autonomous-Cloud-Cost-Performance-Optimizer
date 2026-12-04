@@ -811,6 +811,112 @@ class TestAgentStateMachines(unittest.TestCase):
             self.assertNotIn("+", kwargs["timespan"])
             self.assertNotIn(" ", kwargs["timespan"])
 
+    def test_dashboard_explanations_db_and_callbacks(self):
+        """Dashboard db helpers, Overview card, Decisions drawer, and /explanations route render explanations."""
+        import json
+        import dashboard.db as dash_db
+        import dashboard.app as dash_app
+
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "CREATE TABLE vm_metrics (id INTEGER PRIMARY KEY, timestamp TEXT, cpu_percent REAL, "
+                "available_memory REAL, disk_read_ops REAL, disk_write_ops REAL, network_in_bytes REAL, network_out_bytes REAL)"
+            )
+            conn.execute(
+                "INSERT INTO vm_metrics (timestamp, cpu_percent, available_memory, disk_read_ops, disk_write_ops, network_in_bytes, network_out_bytes) "
+                "VALUES ('2026-12-04T10:00:00+00:00', 14.0, 2000000000, 10, 5, 1000, 1000)"
+            )
+            conn.execute(
+                "CREATE TABLE optimization_decisions (id INTEGER PRIMARY KEY, timestamp TEXT, action TEXT, "
+                "current_size TEXT, recommended_size TEXT, reason TEXT, confidence TEXT, risk_level TEXT, "
+                "estimated_monthly_savings REAL, status TEXT, dry_run BOOLEAN)"
+            )
+            conn.execute(
+                "INSERT INTO optimization_decisions VALUES (1, '2026-12-04T10:05:00+00:00', 'downsize', "
+                "'Standard_B2s', 'Standard_B1ms', 'Low predicted CPU', 'high', 'LOW', 864.0, 'dry_run', 1)"
+            )
+            conn.execute(
+                "INSERT INTO optimization_decisions VALUES (2, '2026-12-04T10:15:00+00:00', 'hold', "
+                "'Standard_B1ms', NULL, 'Cooldown active', 'high', 'LOW', 0.0, 'skipped', 1)"
+            )
+            conn.execute("CREATE TABLE deployment_logs (id INTEGER PRIMARY KEY, status TEXT, dry_run BOOLEAN)")
+            conn.execute("INSERT INTO deployment_logs VALUES (1, 'dry_run', 1)")
+            conn.execute("INSERT INTO deployment_logs VALUES (2, 'skipped', 1)")
+            conn.execute(
+                "CREATE TABLE explanations (id INTEGER PRIMARY KEY, timestamp TEXT, decision_id INTEGER, "
+                "deployment_id INTEGER, narrative TEXT, summary_one_liner TEXT, llm_model_used TEXT, "
+                "prompt_tokens INTEGER, completion_tokens INTEGER, llm_cost_usd REAL, context_json TEXT)"
+            )
+            ctx1 = json.dumps({"forecast_avg_predicted": 12.5, "forecast_max_upper": 18.0})
+            ctx2 = json.dumps({"forecast_avg_predicted": 14.0, "forecast_max_upper": 19.2})
+            conn.execute(
+                "INSERT INTO explanations VALUES (1, '2026-12-04T10:05:05+00:00', 1, 1, "
+                "'Downsized VM to save ₹864/mo.', 'DOWNSIZE: Standard_B2s → Standard_B1ms | Savings: ₹864/mo', "
+                "'gemini-flash-lite-latest', 300, 150, 0.000068, ?)",
+                (ctx1,),
+            )
+            conn.execute(
+                "INSERT INTO explanations VALUES (2, '2026-12-04T10:15:05+00:00', 2, 2, "
+                "'Held VM due to cooldown.', 'HOLD: Standard_B1ms → None | Savings: ₹0/mo', "
+                "'offline', 0, 0, 0.0, ?)",
+                (ctx2,),
+            )
+            conn.commit()
+
+        orig_db = dash_db._DB
+        orig_app_db = dash_app.db._DB
+        try:
+            dash_db._DB = self.db_path
+            dash_app.db._DB = self.db_path
+
+            # DB helpers
+            all_exp = dash_db.explanations()
+            self.assertEqual(len(all_exp), 2)
+            latest = dash_db.latest_explanation()
+            self.assertIsNotNone(latest)
+            self.assertEqual(latest["decision_id"], 2)
+            self.assertEqual(latest["mode"], "offline")
+
+            stats = dash_db.explanation_stats()
+            self.assertEqual(stats["total"], 2)
+            self.assertEqual(stats["live_count"], 1)
+            self.assertEqual(stats["offline_count"], 1)
+            self.assertEqual(stats["total_prompt_tokens"], 300)
+            self.assertEqual(stats["total_completion_tokens"], 150)
+
+            # Route /explanations
+            page_el, title, crumb = dash_app.route("/explanations", {"username": "sre-admin", "role": "admin"})
+            self.assertEqual(title, "Explanations")
+            self.assertEqual(crumb, "Explanations")
+            self.assertIn("ex-feed", str(page_el))
+
+            # Overview includes Latest AI Explanation card
+            ov_res = dash_app.update_overview(0, 0)
+            ov_explain = ov_res[14]
+            self.assertIn("Held VM due to cooldown.", str(ov_explain))
+
+            # Decisions auto-selects row 0 and shows explanation
+            rows, selected = dash_app.update_decisions("all", 0)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(selected, [0])
+            style, summary, reason, text, _meta = dash_app.show_explanation(selected, rows)
+            self.assertEqual(style["display"], "block")
+            self.assertIn("HOLD: Standard_B1ms", str(summary))
+            self.assertEqual(reason, "Cooldown active")
+            self.assertEqual(text, "Held VM due to cooldown.")
+
+            # Explanations page callback + filters
+            k_tot, _, k_mod, _, k_tok, _, k_cost, _, feed = dash_app.update_explanations("downsize", "live", 0, 0)
+            self.assertEqual(k_tot, "2")
+            self.assertEqual(k_mod, "offline")
+            self.assertEqual(k_tok, "450")
+            self.assertIn("0.00007", k_cost)
+            self.assertIn("Downsized VM to save", str(feed))
+            self.assertNotIn("Held VM due to cooldown.", str(feed))
+        finally:
+            dash_db._DB = orig_db
+            dash_app.db._DB = orig_app_db
+
 
 if __name__ == "__main__":
     unittest.main()

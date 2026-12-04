@@ -426,6 +426,7 @@ a { color: inherit; text-decoration: none; }
   color: var(--text);
   letter-spacing: -.04em;
   margin: 13px 0 6px;
+  overflow-wrap: anywhere;
 }
 
 .kpi-value small {
@@ -607,6 +608,27 @@ a { color: inherit; text-decoration: none; }
   background: #ffffff;
 }
 
+.ghost-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, .75);
+  color: var(--text);
+  border-radius: 9px;
+  padding: 6px 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  transition: border-color .2s, background .2s, transform .2s;
+  white-space: nowrap;
+}
+
+.ghost-link:hover {
+  border-color: var(--border-bright);
+  background: #ffffff;
+  transform: translateY(-1px);
+}
+
 
 /* ── Data Table (HTML) ────────────────────────────── */
 
@@ -634,7 +656,7 @@ a { color: inherit; text-decoration: none; }
 }
 
 
-/* ── Explanation Box ──────────────────────────────── */
+/* ── Explanation Box & Observability Cards ────────── */
 
 .explanation-box {
   background: rgba(235, 229, 223, .65);
@@ -644,6 +666,165 @@ a { color: inherit; text-decoration: none; }
   font-size: 13.5px; line-height: 1.7;
   color: var(--text);
   white-space: pre-wrap;
+}
+
+.explanation-box.explanation-md {
+  white-space: normal;
+}
+
+.explanation-box.explanation-md p {
+  margin: 0 0 10px;
+}
+
+.explanation-box.explanation-md p:last-child {
+  margin-bottom: 0;
+}
+
+.explanation-box.explanation-md code {
+  background: rgba(44, 42, 41, .09);
+  color: var(--text);
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+
+.exp-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.exp-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.exp-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.exp-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.exp-summary {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.exp-right-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exp-time {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.exp-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .06em;
+}
+
+.exp-badge.downsize {
+  background: rgba(16, 158, 107, .12);
+  color: var(--green);
+  border: 1px solid rgba(16, 158, 107, .26);
+}
+
+.exp-badge.upsize {
+  background: rgba(217, 119, 6, .12);
+  color: var(--orange);
+  border: 1px solid rgba(217, 119, 6, .28);
+}
+
+.exp-badge.hold {
+  background: rgba(44, 42, 41, .09);
+  color: var(--purple);
+  border: 1px solid rgba(44, 42, 41, .18);
+}
+
+.exp-mode-pill {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .06em;
+}
+
+.exp-mode-pill.live {
+  background: rgba(16, 158, 107, .12);
+  color: var(--green);
+}
+
+.exp-mode-pill.offline {
+  background: rgba(110, 101, 92, .14);
+  color: var(--muted);
+}
+
+.exp-mode-pill.error {
+  background: rgba(225, 29, 72, .12);
+  color: var(--red);
+}
+
+.exp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.exp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, .72);
+  border: 1px solid var(--border);
+}
+
+.exp-chip i {
+  color: var(--cyan);
+  font-size: 10.5px;
+}
+
+.exp-reason-row {
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.exp-reason-row strong {
+  color: var(--text);
+}
+
+.exp-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 11.5px;
+  color: var(--dim);
+  padding-top: 4px;
+  border-top: 1px solid rgba(44, 42, 41, .08);
 }
 
 

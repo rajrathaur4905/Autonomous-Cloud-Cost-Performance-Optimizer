@@ -157,6 +157,11 @@ sidebar = html.Div(className='sidebar', children=[
             html.I(className='fa-solid fa-code-branch'),
             html.Span(' Decisions'),
         ], href='/decisions', className='nav-link'),
+
+        dcc.Link([
+            html.I(className='fa-solid fa-comment-dots'),
+            html.Span(' Explanations'),
+        ], href='/explanations', className='nav-link'),
     ]),
 
     # ── Status panel ──────────────────────────────────────────────────
@@ -599,19 +604,21 @@ def update_user_badge(session):
 # ═══════════════════════════════════════════════════════════════════════════
 
 _PAGES = {
-    '/':          pages.overview,
-    '/overview':  pages.overview,
-    '/metrics':   pages.metrics_page,
-    '/forecasts': pages.forecasts,
-    '/decisions': pages.decisions_page,
+    '/':             pages.overview,
+    '/overview':     pages.overview,
+    '/metrics':      pages.metrics_page,
+    '/forecasts':    pages.forecasts,
+    '/decisions':    pages.decisions_page,
+    '/explanations': pages.explanations_page,
 }
 
 _TITLES = {
-    '/':          ('Dashboard',  'Overview'),
-    '/overview':  ('Dashboard',  'Overview'),
-    '/metrics':   ('Metrics',    'Metrics'),
-    '/forecasts': ('Forecasts',  'Forecasts'),
-    '/decisions': ('Decisions',  'Decisions'),
+    '/':             ('Dashboard',    'Overview'),
+    '/overview':     ('Dashboard',    'Overview'),
+    '/metrics':      ('Metrics',      'Metrics'),
+    '/forecasts':    ('Forecasts',    'Forecasts'),
+    '/decisions':    ('Decisions',    'Decisions'),
+    '/explanations': ('Explanations', 'Explanations'),
 }
 
 
@@ -736,6 +743,106 @@ def trigger_pipeline(n_clicks, current, session):
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+#  Shared Explanation Renderer
+# ═══════════════════════════════════════════════════════════════════════════
+
+def _fmt_ts(val) -> str:
+    """Format a timestamp value into a concise readable UTC string."""
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return '—'
+    if hasattr(val, 'strftime'):
+        return val.strftime('%b %d, %Y · %H:%M UTC')
+    try:
+        ts = pd.to_datetime(val, format='ISO8601', utc=True)
+        return ts.strftime('%b %d, %Y · %H:%M UTC')
+    except Exception:
+        return str(val)
+
+
+def _render_explanation_card(row: dict, compact: bool = False):
+    """Render an AI explanation with full decision, forecast, and LLM telemetry."""
+    ctx = row.get('context') if isinstance(row.get('context'), dict) else db._parse_context(row.get('context_json'))
+    action = str(row.get('action') or ctx.get('action') or 'hold').lower()
+    if action not in ('downsize', 'upsize', 'hold'):
+        action = 'hold'
+
+    mode = str(row.get('mode') or db._classify_llm_mode(row.get('llm_model_used'), row.get('narrative'))).lower()
+    model = row.get('llm_model_used') or 'offline'
+    curr_sz = row.get('current_size') or ctx.get('current_size') or '—'
+    rec_sz = row.get('recommended_size') or ctx.get('recommended_size')
+    vm_label = f'{curr_sz} → {rec_sz}' if rec_sz else f'{curr_sz} (Held)'
+
+    summary = row.get('summary_one_liner') or f'{action.upper()}: {vm_label}'
+    narrative = row.get('narrative') or 'No narrative recorded.'
+    reason = row.get('reason') or ctx.get('reason') or ''
+    risk = row.get('risk_level') or ctx.get('risk_level') or '—'
+    conf = row.get('confidence') or ctx.get('confidence') or '—'
+    dep_status = row.get('deploy_status') or row.get('decision_status') or ctx.get('deployment_status') or '—'
+    dec_id = row.get('decision_id')
+
+    p_tok = int(row.get('prompt_tokens') or 0)
+    c_tok = int(row.get('completion_tokens') or 0)
+    tot_tok = p_tok + c_tok
+    cost = float(row.get('llm_cost_usd') or 0.0)
+
+    fc_avg = ctx.get('forecast_avg_predicted')
+    fc_max = ctx.get('forecast_max_upper')
+
+    chips = []
+    if dec_id is not None and not (isinstance(dec_id, float) and pd.isna(dec_id)):
+        chips.append(html.Span([html.I(className='fa-solid fa-hashtag'), f'Decision {int(dec_id)}'], className='exp-chip'))
+    chips.append(html.Span([html.I(className='fa-solid fa-server'), vm_label], className='exp-chip'))
+    chips.append(html.Span([html.I(className='fa-solid fa-shield-halved'), f'Risk: {risk}'], className='exp-chip'))
+    chips.append(html.Span([html.I(className='fa-solid fa-gauge-high'), f'Confidence: {conf}'], className='exp-chip'))
+    chips.append(html.Span([html.I(className='fa-solid fa-rocket'), f'Deploy: {dep_status}'], className='exp-chip'))
+    if fc_avg is not None or fc_max is not None:
+        fc_parts = []
+        if fc_avg is not None:
+            fc_parts.append(f'avg {fc_avg:.1f}%')
+        if fc_max is not None:
+            fc_parts.append(f'peak {fc_max:.1f}%')
+        chips.append(html.Span([html.I(className='fa-solid fa-chart-line'), f'Forecast CPU: {" · ".join(fc_parts)}'], className='exp-chip'))
+
+    meta_items = [
+        html.Span([
+            html.I(className='fa-solid fa-robot', style={'marginRight': '5px'}),
+            f'{model} · {mode} mode',
+        ]),
+        html.Span(f'Tokens: {tot_tok:,} ({p_tok} in / {c_tok} out)'),
+        html.Span(f'Cost: ${cost:.5f}'),
+    ]
+
+    children = [
+        html.Div(className='exp-header', children=[
+            html.Div(className='exp-title-group', children=[
+                html.Span(action.upper(), className=f'exp-badge {action}'),
+                html.Strong(summary, className='exp-summary'),
+            ]),
+            html.Div(className='exp-right-meta', children=[
+                html.Span(_fmt_ts(row.get('timestamp')), className='exp-time'),
+                html.Span(mode.upper(), className=f'exp-mode-pill {mode}'),
+            ]),
+        ]),
+        html.Div(className='exp-chips', children=chips),
+        dcc.Markdown(narrative, className='explanation-box explanation-md'),
+    ]
+
+    if reason and not compact:
+        children.append(html.Div(className='exp-reason-row', children=[
+            html.Strong('Optimizer Trigger: '),
+            html.Span(reason),
+        ]))
+    elif reason and compact:
+        children.append(html.Div(className='exp-reason-row', children=[
+            html.Strong('Trigger: '),
+            html.Span(reason),
+        ]))
+
+    children.append(html.Div(className='exp-footer', children=meta_items))
+    return html.Div(className='exp-card-body', children=children)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 #  Overview
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -748,6 +855,7 @@ def trigger_pipeline(n_clicks, current, session):
     Output('hs-sav', 'children'),  Output('hs-cpu', 'children'),
     Output('ov-cpu', 'figure'),
     Output('ov-donut', 'figure'),
+    Output('ov-explain', 'children'),
     Output('ov-table', 'children'),
     Input('ov-tick', 'n_intervals'),
     Input('pipeline-trigger', 'data'),
@@ -819,6 +927,18 @@ def update_overview(_, _trigger):
     else:
         donut = _empty_fig('No decisions yet')
 
+    # ── Latest AI Explanation ─────────────────────────────────────────
+    latest_exp = db.latest_explanation()
+    if latest_exp:
+        ov_exp = _render_explanation_card(latest_exp, compact=True)
+    else:
+        ov_exp = html.Div(className='empty-state', children=[
+            html.P(
+                'No AI explanations recorded yet — click "Run AI Pipeline" above to generate one.',
+                style={'color': '#857d75'},
+            ),
+        ])
+
     # ── Recent decisions table ────────────────────────────────────────
     ddf = db.decisions(5)
     if ddf.empty:
@@ -848,7 +968,7 @@ def update_overview(_, _trigger):
 
     return (sav, sav_s, dec, dec_s, dep, dep_s, cpu_text, cpu_bar,
             hs_dec, hs_dep, hs_sav, hs_cpu,
-            cpu_fig, donut, tbl)
+            cpu_fig, donut, ov_exp, tbl)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1055,35 +1175,39 @@ def update_forecast(metric):
 
 @app.callback(
     Output('d-table', 'data'),
+    Output('d-table', 'selected_rows'),
     Input('d-filter', 'value'),
     Input('pipeline-trigger', 'data'),
 )
 def update_decisions(action_filter, _trigger):
     df = db.decisions()
     if df.empty:
-        return []
+        return [], []
     if action_filter != 'all':
         df = df[df['action'] == action_filter]
+    if df.empty:
+        return [], []
 
     df['time_fmt'] = df['timestamp'].dt.strftime('%b %d, %H:%M')
     sav = df['estimated_monthly_savings'].fillna(0)
     df['savings_fmt'] = sav.apply(lambda x: f'₹{x:,.0f}' if x else '—')
 
-    return df.to_dict('records')
+    return df.to_dict('records'), [0]
 
 
 @app.callback(
     Output('d-detail',  'style'),
+    Output('d-summary', 'children'),
     Output('d-reason',  'children'),
     Output('d-explain', 'children'),
     Output('d-meta',    'children'),
     Input('d-table', 'selected_rows'),
-    State('d-table', 'data'),
+    Input('d-table', 'data'),
 )
 def show_explanation(sel, data):
     hide = {'marginTop': '16px', 'display': 'none'}
-    if not sel or not data:
-        return hide, '', '', ''
+    if not sel or not data or sel[0] >= len(data):
+        return hide, '', '', '', ''
 
     row    = data[sel[0]]
     reason = row.get('reason', '') or ''
@@ -1092,18 +1216,94 @@ def show_explanation(sel, data):
     exp = db.explanation(did) if did else None
     if exp:
         text = exp['text']
+        summary = html.Span(exp['summary'], className='confidence-badge') if exp.get('summary') else ''
+        p_tok = exp.get('prompt_tokens', 0)
+        c_tok = exp.get('completion_tokens', 0)
+        tok_part = f'  ·  Tokens: {p_tok + c_tok:,} ({p_tok} in / {c_tok} out)' if (p_tok or c_tok) else ''
         cost_part = f'  ·  LLM cost: ${exp["cost_usd"]:.5f}' if exp.get('cost_usd') else ''
         meta = html.Span([
             html.I(className='fa-solid fa-robot',
                    style={'marginRight': '5px'}),
-            f'{exp["model"]}  ·  {exp["mode"]} mode{cost_part}',
+            f'{exp["model"]}  ·  {exp["mode"]} mode{tok_part}{cost_part}',
         ])
     else:
         text = 'No AI explanation available for this decision.'
+        summary = ''
         meta = ''
 
     show = {'marginTop': '16px', 'display': 'block'}
-    return show, reason, text, meta
+    return show, summary, reason, text, meta
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  Explanations
+# ═══════════════════════════════════════════════════════════════════════════
+
+@app.callback(
+    Output('ex-total', 'children'),  Output('ex-total-s', 'children'),
+    Output('ex-model', 'children'),  Output('ex-model-s', 'children'),
+    Output('ex-tokens', 'children'), Output('ex-tokens-s', 'children'),
+    Output('ex-cost', 'children'),   Output('ex-cost-s', 'children'),
+    Output('ex-feed', 'children'),
+    Input('ex-action-filter', 'value'),
+    Input('ex-mode-filter', 'value'),
+    Input('ex-tick', 'n_intervals'),
+    Input('pipeline-trigger', 'data'),
+)
+def update_explanations(action_filter, mode_filter, _, _trigger):
+    stats = db.explanation_stats()
+    total_cnt = stats['total']
+    tot_tokens = stats['total_prompt_tokens'] + stats['total_completion_tokens']
+    avg_cost = (stats['total_cost_usd'] / total_cnt) if total_cnt else 0.0
+
+    k_total = str(total_cnt)
+    k_total_s = f'{stats["live_count"]} live · {stats["offline_count"]} offline'
+    if stats['error_count']:
+        k_total_s += f' · {stats["error_count"]} error'
+
+    k_model = stats['latest_model']
+    k_model_s = f'Latest mode: {stats["latest_mode"]}'
+
+    k_tokens = f'{tot_tokens:,}'
+    k_tokens_s = f'{stats["total_prompt_tokens"]:,} prompt · {stats["total_completion_tokens"]:,} completion'
+
+    k_cost = f'${stats["total_cost_usd"]:.5f}'
+    k_cost_s = f'Avg ${avg_cost:.5f} / explanation'
+
+    df = db.explanations(50)
+    if df.empty:
+        feed = html.Div(className='panel', children=[
+            html.Div(className='empty-state', children=[
+                html.H3('No AI explanations recorded yet'),
+                html.P('Run the AI pipeline from Overview or via `python config/app.py` to generate audit narratives.'),
+            ]),
+        ])
+        return k_total, k_total_s, k_model, k_model_s, k_tokens, k_tokens_s, k_cost, k_cost_s, feed
+
+    if action_filter and action_filter != 'all':
+        df = df[df['action'].fillna('').str.lower() == action_filter]
+    if mode_filter and mode_filter != 'all':
+        df = df[df['mode'].fillna('').str.lower() == mode_filter]
+
+    if df.empty:
+        feed = html.Div(className='panel', children=[
+            html.Div(className='empty-state', children=[
+                html.H3('No explanations match the selected filters'),
+                html.P('Try resetting Action or Mode to All.'),
+            ]),
+        ])
+        return k_total, k_total_s, k_model, k_model_s, k_tokens, k_tokens_s, k_cost, k_cost_s, feed
+
+    cards = [
+        html.Div(
+            className='panel exp-card',
+            children=[_render_explanation_card(row.to_dict(), compact=False)],
+        )
+        for _, row in df.iterrows()
+    ]
+    feed = html.Div(className='exp-feed', children=cards)
+
+    return k_total, k_total_s, k_model, k_model_s, k_tokens, k_tokens_s, k_cost, k_cost_s, feed
 
 
 # ═══════════════════════════════════════════════════════════════════════════

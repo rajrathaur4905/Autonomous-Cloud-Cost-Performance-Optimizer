@@ -28,10 +28,11 @@ Open **http://localhost:8050** in your browser.
 
 | Route | Title | What It Displays |
 | --- | --- | --- |
-| `/` or `/overview` | **Dashboard / Overview** | AI Hero banner with **Run AI Pipeline** trigger, 4 KPI cards (monthly savings, decisions, deployments, 6h avg CPU), 24h CPU area chart, action breakdown donut, recent decisions table, and 30-second auto-refresh (`ov-tick`) |
+| `/` or `/overview` | **Dashboard / Overview** | AI Hero banner with **Run AI Pipeline** trigger, 4 KPI cards (monthly savings, decisions, deployments, 6h avg CPU), 24h CPU area chart, action breakdown donut, **Latest AI Explanation** observability card, recent decisions table, and 30-second auto-refresh (`ov-tick`) |
 | `/metrics` | **Metrics** | Time-range selector (`6 hours`, `24 hours`, `7 days`, `30 days`, `All`) driving CPU %, Available Memory (GB), Disk Read/Write IOPS, and Network In/Out (MB) charts |
 | `/forecasts` | **Forecasts** | Metric selector driving Prophet ML forecast + 95% confidence band + anomaly markers (`ForecastChartMode.PROPHET_ML`), with automatic fallback to a 1-hour rolling average (`ForecastChartMode.ROLLING_AVG_FALLBACK`) if Prophet fails or history is insufficient |
-| `/decisions` | **Decisions** | Action filter (`All`, `Downsize`, `Upsize`, `Hold`), 4-stage pipeline diagram (`Detect -> Predict -> Decide -> Optimize`), interactive `DataTable` with color-coded `action`, `risk_level`, and `status` cells, and a row-click AI explanation drawer |
+| `/decisions` | **Decisions** | Action filter (`All`, `Downsize`, `Upsize`, `Hold`), 4-stage pipeline diagram (`Detect -> Predict -> Decide -> Optimize`), interactive `DataTable` with color-coded `action`, `risk_level`, and `status` cells (latest row auto-selected), and an AI explanation panel |
+| `/explanations` | **Explanations** | Dedicated LLM observability view: KPI cards (explanations logged, active LLM model, total tokens, total LLM cost), Action/Mode filters, and a chronological feed of AI audit narratives with forecast bounds, decision context, and token/cost telemetry |
 
 ---
 
